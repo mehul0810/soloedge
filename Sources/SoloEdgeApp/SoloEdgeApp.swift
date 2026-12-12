@@ -1,0 +1,229 @@
+import Foundation
+import LedgerCore
+import SwiftUI
+
+@main
+struct SoloEdgeApp: App {
+    var body: some Scene {
+        Window("SoloEdge", id: "workspace") {
+            WorkspaceView()
+        }
+        .defaultSize(width: 720, height: 640)
+    }
+}
+
+private struct WorkspaceView: View {
+    @State private var model: InvoiceWorkspace?
+    @State private var companyID: UUID?
+    @State private var projectID: UUID?
+    @State private var companyName = ""
+    @State private var projectName = ""
+    @State private var amount = ""
+    @State private var currency = "INR"
+    @State private var issued = Date.now
+    @State private var due = Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
+    @State private var failure: String?
+
+    var body: some View {
+        Group {
+            if let snapshot = model?.snapshot {
+                Form {
+                    Section("Companies") {
+                        Picker("Company", selection: $companyID) {
+                            Text("Select company").tag(nil as UUID?)
+                            ForEach(snapshot.companies) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        .onChange(of: companyID) {
+                            let projects = snapshot.projects.filter { $0.companyID == companyID }
+                            if !projects.contains(where: { $0.id == projectID }) {
+                                projectID = projects.first?.id
+                            }
+                        }
+                        TextField("New company name", text: $companyName)
+                        Button("Add Company", action: addCompany)
+                            .disabled(companyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    Section("Projects") {
+                        Picker("Project", selection: $projectID) {
+                            Text("Select project").tag(nil as UUID?)
+                            ForEach(snapshot.projects.filter { $0.companyID == companyID }) {
+                                Text($0.name).tag(Optional($0.id))
+                            }
+                        }
+                        TextField("New project name", text: $projectName)
+                        Button("Add Project", action: addProject)
+                            .disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .disabled(companyID == nil)
+
+                    Section("New invoice draft") {
+                        TextField("Amount (e.g. 1250.50)", text: $amount)
+                        TextField("Currency code", text: $currency)
+                        DatePicker("Invoice date", selection: $issued, displayedComponents: .date)
+                        DatePicker("Due date", selection: $due, displayedComponents: .date)
+                        Button("Save Draft", action: addDraft)
+                            .disabled(amount.isEmpty || currency.isEmpty)
+                    }
+                    .disabled(projectID == nil)
+
+                    Section("Saved invoices") {
+                        invoiceList(snapshot)
+                    }
+                    hiddenLegacyNotice(snapshot)
+                }
+                .formStyle(.grouped)
+            } else if let failure {
+                ContentUnavailableView("Could not open the ledger", systemImage: "exclamationmark.triangle",
+                                       description: Text(failure))
+            } else {
+                ProgressView("Opening ledger")
+            }
+        }
+        .task {
+            if model == nil { loadWorkspace() }
+        }
+        .alert("Could not save", isPresented: Binding(
+            get: { model != nil && failure != nil },
+            set: { if !$0 { failure = nil } }
+        )) {
+            Button("OK") { failure = nil }
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func invoiceList(_ snapshot: LedgerSnapshot) -> some View {
+        let invoices = projectID.map { id in snapshot.invoices.filter { $0.projectID == id } } ?? []
+        if invoices.isEmpty {
+            Text(projectID == nil ? "Select a project to see its invoices." : "No invoices for this project.")
+                .foregroundStyle(.secondary)
+        }
+        let received = snapshot.receipts.reduce(into: [UUID: Decimal]()) {
+            $0[$1.invoiceID, default: 0] += $1.gross.amount
+        }
+        ForEach(invoices.reversed(), id: \.id) { invoice in
+            SavedInvoiceRow(invoice: invoice, received: received[invoice.id, default: 0]) {
+                do { try model?.markIssued(invoiceID: invoice.id) } catch { present(error) }
+            } recordPayment: { amount, date in
+                do {
+                    try model?.recordBankPayment(invoiceID: invoice.id, amount: amount, receivedAt: date)
+                    return true
+                } catch {
+                    present(error)
+                    return false
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hiddenLegacyNotice(_ snapshot: LedgerSnapshot) -> some View {
+        let projects = Set(snapshot.projects.map(\.id))
+        if snapshot.invoices.contains(where: { !projects.contains($0.projectID) }) {
+            Text("Older invoices without a named project are kept in the ledger but not shown here.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadWorkspace() {
+        do {
+            let files = FileManager.default
+            let support = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                        appropriateFor: nil, create: true)
+            let directory = support.appendingPathComponent("SoloEdge", isDirectory: true)
+            try files.createDirectory(at: directory, withIntermediateDirectories: true,
+                                      attributes: [.posixPermissions: 0o700])
+            let store = try LedgerFileStore(fileURL: directory.appendingPathComponent("ledger.soloedge.json"))
+            model = try InvoiceWorkspace(store: store)
+            companyID = model?.snapshot.companies.first?.id
+            projectID = model?.snapshot.projects.first(where: { $0.companyID == companyID })?.id
+        } catch {
+            failure = "Your records were not changed. Check that the SoloEdge data file is readable and supported."
+        }
+    }
+
+    private func addCompany() {
+        do {
+            companyID = try model?.addCompany(name: companyName).id
+            companyName = ""
+        } catch { present(error) }
+    }
+
+    private func addProject() {
+        guard let companyID else { return }
+        do {
+            projectID = try model?.addProject(name: projectName, companyID: companyID).id
+            projectName = ""
+        } catch { present(error) }
+    }
+
+    private func addDraft() {
+        guard let projectID else { return }
+        let calendar = Calendar.current
+        do {
+            try model?.addDraft(projectID: projectID, amount: amount, currency: currency,
+                                issued: calendar.startOfDay(for: issued), due: calendar.startOfDay(for: due))
+            amount = ""
+        } catch { present(error) }
+    }
+
+    private func present(_ error: any Error) {
+        failure = switch error {
+        case LedgerError.invalidCurrency: "Enter a valid three-letter currency code, such as INR or USD."
+        case LedgerError.invalidMoney: "Enter a positive amount using a decimal point and no grouping separators."
+        case LedgerError.invalidPayment:
+            "Enter a payment dated on or after the invoice date that does not exceed the outstanding amount."
+        case InvoiceWorkspaceError.invoiceNotIssued: "Mark this draft as issued before recording a payment."
+        case InvoiceWorkspaceError.invoiceAlreadyIssued: "This invoice is already marked as issued."
+        case InvoiceWorkspaceError.invoiceNotFound: "The invoice no longer exists."
+        case LedgerError.invalidDates: "The due date cannot be before the invoice date."
+        case InvoiceWorkspaceError.emptyName: "Enter a name before saving."
+        case InvoiceWorkspaceError.invalidProject: "Select an existing company and project."
+        default: "Your previous records were not changed. Check that the ledger can be saved, then try again."
+        }
+    }
+}
+
+private struct SavedInvoiceRow: View {
+    let invoice: Invoice
+    let received: Decimal
+    let markIssued: () -> Void
+    let recordPayment: (String, Date) -> Bool
+    @State private var confirmIssuing = false
+    @State private var amount = ""
+    @State private var receivedOn = Date.now
+
+    private var outstanding: Decimal { invoice.total.amount - received }
+
+    var body: some View {
+        DisclosureGroup {
+            LabeledContent("Invoice date", value: invoice.issued.formatted(date: .abbreviated, time: .omitted))
+            LabeledContent("Due date", value: invoice.due.formatted(date: .abbreviated, time: .omitted))
+            if invoice.isDraft {
+                Button("Mark as Issued") { confirmIssuing = true }
+                    .confirmationDialog("Mark this invoice as issued?", isPresented: $confirmIssuing) {
+                        Button("Mark as Issued", action: markIssued)
+                    } message: {
+                        Text("This adds the amount to billed revenue in the ledger. Nothing is sent.")
+                    }
+            } else {
+                LabeledContent("Received", value: "\(invoice.total.currency) \(received)")
+                LabeledContent("Outstanding", value: "\(invoice.total.currency) \(outstanding)")
+                if outstanding > 0 {
+                    TextField("Bank payment amount (\(invoice.total.currency))", text: $amount)
+                    DatePicker("Received date", selection: $receivedOn, displayedComponents: .date)
+                    Button("Record Bank Payment") {
+                        if recordPayment(amount, Calendar.current.startOfDay(for: receivedOn)) { amount = "" }
+                    }
+                    .disabled(amount.isEmpty)
+                }
+            }
+        } label: {
+            LabeledContent(invoice.isDraft ? "Draft" : "Issued invoice") {
+                Text("\(invoice.total.currency) \(invoice.total.decimalText)").monospacedDigit()
+            }
+        }
+    }
+}

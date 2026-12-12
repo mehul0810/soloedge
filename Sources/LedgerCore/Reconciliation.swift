@@ -4,12 +4,12 @@ public enum ReconciliationError: Error, Equatable {
     case invalidReference, conflictingReference, invalidFee, invalidPayout, alreadySettled, invalidRetainer
 }
 
-public struct PaymentSource: Hashable, Sendable {
+public struct PaymentSource: Hashable, Sendable, Codable {
     public let platform: String
     public let account: String
     public let kind: Kind
 
-    public enum Kind: Hashable, Sendable { case directBank, intermediary }
+    public enum Kind: String, Hashable, Sendable, Codable { case directBank, intermediary }
 
     public init(platform: String, account: String, kind: Kind) throws {
         guard !platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -19,7 +19,7 @@ public struct PaymentSource: Hashable, Sendable {
     }
 }
 
-public struct TransactionReference: Hashable, Sendable {
+public struct TransactionReference: Hashable, Sendable, Codable {
     public let source: PaymentSource
     public let externalID: String
 
@@ -30,7 +30,7 @@ public struct TransactionReference: Hashable, Sendable {
     }
 }
 
-public struct ClientReceipt: Equatable, Sendable {
+public struct ClientReceipt: Equatable, Sendable, Codable {
     public let reference: TransactionReference
     public let invoiceID: UUID
     public let gross: Money
@@ -49,7 +49,7 @@ public struct ClientReceipt: Equatable, Sendable {
     }
 }
 
-public struct BankPayout: Equatable, Sendable {
+public struct BankPayout: Equatable, Sendable, Codable {
     public let reference: TransactionReference
     public let receiptReferences: Set<TransactionReference>
     public let bankAmount: Money
@@ -62,7 +62,7 @@ public struct BankPayout: Equatable, Sendable {
     }
 }
 
-public struct Retainer: Sendable {
+public struct Retainer: Sendable, Codable {
     public let id: UUID
     public let amountPerTerm: Money
     public let monthsPerTerm: Int

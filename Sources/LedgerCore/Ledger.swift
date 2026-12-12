@@ -4,7 +4,7 @@ public enum LedgerError: Error, Equatable {
     case invalidCurrency, invalidMoney, invalidDates, duplicateInvoice, invalidPayment
 }
 
-public struct Money: Equatable, Sendable {
+public struct Money: Equatable, Sendable, Codable {
     public let amount: Decimal
     public let currency: String
 
@@ -17,7 +17,7 @@ public struct Money: Equatable, Sendable {
     }
 }
 
-public struct Invoice: Sendable {
+public struct Invoice: Sendable, Codable {
     public let id: UUID
     public let companyID: UUID
     public let projectID: UUID
@@ -43,10 +43,13 @@ public struct Payment: Sendable {
     }
 }
 
-public struct Expense: Sendable {
+public struct Expense: Sendable, Codable {
+    public let id: UUID
     public let money: Money
     public let date: Date
-    public init(money: Money, date: Date) { (self.money, self.date) = (money, date) }
+    public init(id: UUID = UUID(), money: Money, date: Date) {
+        (self.id, self.money, self.date) = (id, money, date)
+    }
 }
 
 public struct Totals: Equatable, Sendable {

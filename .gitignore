@@ -14,3 +14,5 @@ Backups/
 *.pdf
 .env
 .env.*
+*.soloedge.json
+.soloedge-save-*/

@@ -39,5 +39,52 @@ verify runtime compatibility on that OS.
 
 ## Scope
 
-The prototype runs in memory. It does not include app screens, persistent
-storage, import or restore, invoice PDFs, tax filing, bank sync or AI services.
+The prototype includes a local snapshot store and a minimal SwiftUI workspace.
+It does not create or send customer-facing invoices, assign legal invoice numbers,
+create PDFs, import statements, file taxes, connect to banks or payment providers,
+or use AI services.
+
+## Try the local workspace
+
+On Apple Silicon with macOS 15 or later and Swift 6, run `swift run SoloEdge`.
+Add a company, then a project and an invoice draft with an amount, currency and
+dates. Expand a saved draft and mark it issued to include it in billed totals.
+This does not send anything. On an issued invoice, enter a bank payment you have
+already received in that invoice's currency. Partial payments reduce outstanding
+balances without changing the billed amount. Quit and reopen SoloEdge to see
+the saved invoices and payments. The app uses
+`~/Library/Application Support/SoloEdge/ledger.soloedge.json`. For this development
+build, run only one instance at a time. There is no signed installer or Mac App
+Store release.
+
+To check the same persistence flow without launching the UI, build and run
+the smoke fixture as two separate processes using a new temporary folder:
+
+```sh
+out=$(mktemp -d)
+xcrun swiftc -target arm64-apple-macosx15.0 -swift-version 6 -warnings-as-errors \
+    Sources/LedgerCore/*.swift Verification/WorkspaceSmoke.swift -o "$out/WorkspaceSmoke"
+"$out/WorkspaceSmoke" create "$out/fixture.soloedge.json"
+"$out/WorkspaceSmoke" reopen "$out/fixture.soloedge.json"
+```
+
+Reporting-only snapshots without company or project names remain readable. Those
+invoices are preserved but are not listed under a named project.
+
+## Local snapshots and backups
+
+Create a `LedgerSnapshot` from invoices, receipts, payouts, expenses and retainers.
+Use `LedgerFileStore` with a file URL in an existing, app-owned directory such as
+Application Support. Use a name such as `ledger.soloedge.json` and keep real records
+out of source control. `save` validates the existing format before replacing it with
+an owner-only file. `load` reopens the snapshot; `exportData` returns a backup and
+`restore(from:)` validates it before replacing the current file.
+
+Version 1 uses decimal strings for money, UUIDs and structured transaction
+references for identity, and numeric dates measured in seconds since
+2001-01-01 00:00:00 UTC. Documents containing malformed records, unsupported
+versions, duplicate identities or invalid settlements are rejected. The
+replacement is atomic on the local filesystem, not a guarantee against power
+loss. The primary file and backup format are not encrypted. Use an app-owned
+directory and protect backups separately. This is a single-writer file: the
+app must serialize operations; there is no sync or multi-process editing.

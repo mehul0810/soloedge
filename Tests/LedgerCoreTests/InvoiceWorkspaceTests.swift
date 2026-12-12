@@ -1,0 +1,105 @@
+import Foundation
+import Testing
+import LedgerCore
+
+@Suite struct InvoiceWorkspaceTests {
+    private func withStore(_ block: (LedgerFileStore) throws -> Void) throws {
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: temp, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: temp) }
+        try block(LedgerFileStore(fileURL: temp.appendingPathComponent("workspace.soloedge.json")))
+    }
+
+    @Test func failedEntryKeepsSavedHierarchyAndDraftAmountsExact() throws {
+        try withStore { store in
+            var workspace = try InvoiceWorkspace(store: store)
+            #expect(workspace.snapshot.companies.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: store.fileURL.path))
+            let company = try workspace.addCompany(name: "  Example Company  ")
+            let project = try workspace.addProject(name: "Example Project", companyID: company.id)
+            let original = try Data(contentsOf: store.fileURL)
+            let date = Date(timeIntervalSinceReferenceDate: 100)
+            #expect(throws: InvoiceWorkspaceError.invalidProject) {
+                try workspace.addProject(name: "Wrong company", companyID: UUID())
+            }
+            for amount in ["20xyz", "1e10", "12,000.05", "0.00", "1234567890.1234567890123456789012345678901234567890"] {
+                #expect(throws: LedgerError.invalidMoney) {
+                    try workspace.addDraft(projectID: project.id, amount: amount, currency: "INR", issued: date, due: date)
+                }
+            }
+            #expect(try Data(contentsOf: store.fileURL) == original)
+            #expect(workspace.snapshot.invoices.isEmpty)
+
+            let invoice = try workspace.addDraft(projectID: project.id, amount: "00012999.1234567890123456789000",
+                                                 currency: "inr", issued: date, due: date)
+            let reopened = try InvoiceWorkspace(store: store).snapshot
+            #expect(reopened.companies[0].name == "Example Company")
+            #expect(reopened.projects[0].companyID == company.id)
+            #expect(reopened.invoices[0].id == invoice.id)
+            #expect(reopened.invoices[0].companyID == company.id)
+            #expect(reopened.invoices[0].projectID == project.id)
+            #expect(reopened.invoices[0].isDraft)
+            #expect(reopened.invoices[0].total.decimalText == "12999.1234567890123456789")
+        }
+    }
+
+    @Test func issuanceAndPaymentRejectInvalidChangesWithoutTouchingTheFile() throws {
+        try withStore { store in
+            var workspace = try InvoiceWorkspace(store: store)
+            let company = try workspace.addCompany(name: "Example")
+            let project = try workspace.addProject(name: "Example Project", companyID: company.id)
+            let date = Date(timeIntervalSinceReferenceDate: 100)
+            let draft = try workspace.addDraft(projectID: project.id, amount: "100.55", currency: "INR",
+                                               issued: date, due: date + 100)
+            let draftData = try store.exportData()
+            #expect(throws: InvoiceWorkspaceError.invoiceNotIssued) {
+                try workspace.recordBankPayment(invoiceID: draft.id, amount: "1", receivedAt: date)
+            }
+            #expect(try store.exportData() == draftData)
+            #expect(workspace.snapshot.receipts.isEmpty)
+            let issued = try workspace.markIssued(invoiceID: draft.id)
+            #expect(issued.id == draft.id && issued.companyID == draft.companyID && issued.projectID == draft.projectID)
+            #expect(issued.issued == draft.issued && issued.due == draft.due && issued.total == draft.total)
+            let part = try workspace.recordBankPayment(invoiceID: issued.id, amount: "25.05", receivedAt: date)
+            let paidData = try store.exportData()
+            #expect(throws: InvoiceWorkspaceError.invoiceAlreadyIssued) {
+                try workspace.markIssued(invoiceID: issued.id)
+            }
+            #expect(throws: LedgerError.invalidPayment) {
+                try workspace.recordBankPayment(invoiceID: issued.id, amount: "75.51", receivedAt: date)
+            }
+            #expect(throws: LedgerError.invalidPayment) {
+                try workspace.recordBankPayment(invoiceID: issued.id, amount: "1", receivedAt: date - 1)
+            }
+            #expect(try store.exportData() == paidData)
+
+            let loaded = try InvoiceWorkspace(store: store).snapshot
+            #expect(loaded.receipts[0].reference == part.reference)
+            let report = try loaded.reconciledLedger().report(DateInterval(start: date, duration: 60))
+            #expect(report.invoiceTotals["INR"]?.invoiced == Decimal(string: "100.55"))
+            #expect(report.invoiceTotals["INR"]?.received == Decimal(string: "25.05"))
+            #expect(report.invoiceTotals["INR"]?.outstanding == Decimal(string: "75.50"))
+        }
+    }
+
+    @Test func existingReportingOnlySnapshotRemainsReadableAndIsNotDiscarded() throws {
+        try withStore { store in
+            let date = Date(timeIntervalSinceReferenceDate: 100)
+            let old = try Invoice(id: UUID(), companyID: UUID(), projectID: UUID(), total: Money(100, "INR"),
+                                  issued: date, due: date)
+            try store.save(LedgerSnapshot(invoices: [old]))
+            var oldSchema = try #require(JSONSerialization.jsonObject(with: store.exportData()) as? [String: Any])
+            oldSchema.removeValue(forKey: "companies")
+            oldSchema.removeValue(forKey: "projects")
+            try JSONSerialization.data(withJSONObject: oldSchema).write(to: store.fileURL, options: .atomic)
+
+            var workspace = try InvoiceWorkspace(store: store)
+            #expect(workspace.snapshot.companies.isEmpty)
+            #expect(workspace.snapshot.invoices[0].id == old.id)
+            try workspace.addCompany(name: "New unrelated company")
+            #expect(try store.load().invoices[0].id == old.id)
+        }
+    }
+}

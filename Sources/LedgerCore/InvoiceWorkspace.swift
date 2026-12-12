@@ -1,0 +1,161 @@
+import Foundation
+
+public enum InvoiceWorkspaceError: Error, Equatable {
+    case emptyName
+    case invalidProject
+    case invoiceNotFound
+    case invoiceAlreadyIssued
+    case invoiceNotIssued
+}
+
+public struct ClientCompany: Codable, Identifiable, Sendable {
+    public let id: UUID
+    public let name: String
+
+    init(id: UUID = UUID(), name: String) throws {
+        self.id = id
+        self.name = try Self.validatedName(name)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(id: values.decode(UUID.self, forKey: .id),
+                      name: values.decode(String.self, forKey: .name))
+    }
+
+    fileprivate static func validatedName(_ input: String) throws -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw InvoiceWorkspaceError.emptyName }
+        return name
+    }
+}
+
+public struct ClientProject: Codable, Identifiable, Sendable {
+    public let id: UUID
+    public let companyID: UUID
+    public let name: String
+
+    init(id: UUID = UUID(), companyID: UUID, name: String) throws {
+        self.id = id
+        self.companyID = companyID
+        self.name = try ClientCompany.validatedName(name)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, companyID, name }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(id: values.decode(UUID.self, forKey: .id),
+                      companyID: values.decode(UUID.self, forKey: .companyID),
+                      name: values.decode(String.self, forKey: .name))
+    }
+}
+
+/// The app owns one workspace and serializes mutations. A failed write leaves
+/// both its in-memory view and the previous on-disk snapshot intact.
+public struct InvoiceWorkspace {
+    public private(set) var snapshot: LedgerSnapshot
+    private let store: LedgerFileStore
+
+    public init(store: LedgerFileStore) throws {
+        self.store = store
+        self.snapshot = try store.loadOrCreateEmpty()
+    }
+
+    @discardableResult
+    public mutating func addCompany(name: String) throws -> ClientCompany {
+        let company = try ClientCompany(name: name)
+        try save(companies: snapshot.companies + [company], projects: snapshot.projects, invoices: snapshot.invoices)
+        return company
+    }
+
+    @discardableResult
+    public mutating func addProject(name: String, companyID: UUID) throws -> ClientProject {
+        let project = try ClientProject(companyID: companyID, name: name)
+        try save(companies: snapshot.companies, projects: snapshot.projects + [project], invoices: snapshot.invoices)
+        return project
+    }
+
+    @discardableResult
+    public mutating func addDraft(projectID: UUID, amount: String, currency: String,
+                                  issued: Date, due: Date) throws -> Invoice {
+        guard let project = snapshot.projects.first(where: { $0.id == projectID }) else {
+            throw InvoiceWorkspaceError.invalidProject
+        }
+        let total = try Money(exactText: amount, currency: currency)
+        let invoice = try Invoice(id: UUID(), companyID: project.companyID, projectID: project.id,
+                                  total: total, issued: issued, due: due, isDraft: true)
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices + [invoice])
+        return invoice
+    }
+
+    /// Changes the saved draft into a billed invoice without assigning a public
+    /// number or sending a document. Its dates, amount and identity stay fixed.
+    @discardableResult
+    public mutating func markIssued(invoiceID: UUID) throws -> Invoice {
+        guard let index = snapshot.invoices.firstIndex(where: { $0.id == invoiceID }) else {
+            throw InvoiceWorkspaceError.invoiceNotFound
+        }
+        let draft = snapshot.invoices[index]
+        guard draft.isDraft else { throw InvoiceWorkspaceError.invoiceAlreadyIssued }
+        let invoice = try Invoice(id: draft.id, companyID: draft.companyID, projectID: draft.projectID,
+                                  total: draft.total, issued: draft.issued, due: draft.due)
+        var invoices = snapshot.invoices
+        invoices[index] = invoice
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: invoices)
+        return invoice
+    }
+
+    /// Records money already received in the invoice currency. No bank is
+    /// contacted. The reference is generated locally; no fees or FX are inferred.
+    @discardableResult
+    public mutating func recordBankPayment(invoiceID: UUID, amount: String, receivedAt: Date) throws -> ClientReceipt {
+        guard let invoice = snapshot.invoices.first(where: { $0.id == invoiceID }) else {
+            throw InvoiceWorkspaceError.invoiceNotFound
+        }
+        guard !invoice.isDraft else { throw InvoiceWorkspaceError.invoiceNotIssued }
+        let source = try PaymentSource(platform: "Manual bank payment", account: "Local entry", kind: .directBank)
+        let receipt = try ClientReceipt(reference: TransactionReference(source: source, externalID: UUID().uuidString),
+                                        invoiceID: invoice.id, gross: Money(exactText: amount, currency: invoice.total.currency),
+                                        receivedAt: receivedAt)
+        // Snapshot validation applies the existing issued-date and overpayment checks.
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
+                 receipts: snapshot.receipts + [receipt])
+        return receipt
+    }
+
+    private mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
+                               receipts: [ClientReceipt]? = nil) throws {
+        let updated = try LedgerSnapshot(invoices: invoices, receipts: receipts ?? snapshot.receipts,
+                                         payouts: snapshot.payouts, expenses: snapshot.expenses,
+                                         retainers: snapshot.retainers, companies: companies, projects: projects)
+        try store.save(updated)
+        snapshot = updated
+    }
+}
+
+extension Money {
+    /// Plain decimal entry, with no separators or exponent. Extra fractional
+    /// zeros are harmless; values whose precision cannot be represented are rejected.
+    public init(exactText: String, currency: String) throws {
+        let text = exactText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), parts.allSatisfy({ part in
+            !part.isEmpty && part.utf8.allSatisfy { (48...57).contains($0) }
+        }) else { throw LedgerError.invalidMoney }
+        let integer = parts[0].drop(while: { $0 == "0" })
+        let fraction = parts.count == 2 ? String(parts[1].reversed().drop(while: { $0 == "0" }).reversed()) : ""
+        let normalized = (integer.isEmpty ? "0" : String(integer)) + (fraction.isEmpty ? "" : "." + String(fraction))
+        let locale = Locale(identifier: "en_US_POSIX")
+        guard var amount = Decimal(string: normalized, locale: locale),
+              NSDecimalString(&amount, locale) == normalized else { throw LedgerError.invalidMoney }
+        try self.init(amount, currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+    }
+
+    public var decimalText: String {
+        var value = amount
+        return NSDecimalString(&value, Locale(identifier: "en_US_POSIX"))
+    }
+}
