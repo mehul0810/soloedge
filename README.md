@@ -54,9 +54,14 @@ already received in that invoice's currency. Partial payments reduce outstanding
 balances without changing the billed amount. Quit and reopen SoloEdge to see
 the saved invoices and payments. Business expenses can be recorded separately with
 an amount, currency, date and optional note. The workspace shows the ten most
-recent expenses and this month's cash activity per currency. Net cash movement
-means bank deposits minus recorded expenses; it does not include unsettled
-payouts or unpaid invoices and is not a profit or recurring-revenue figure. The app uses
+recent expenses. In Business reports, choose a month, quarter or year and a date
+within it. Quarters and years can follow April–March or January–December.
+The date range uses the Mac's time zone and currencies are reported separately.
+Billed invoices, customer receipts, bank deposits and net bank cash are
+separate. Net bank cash is bank deposits minus recorded expenses, not profit.
+Closing MRR is the monthly rate of active retainers at period close, not a sum
+over the selected period. If no retainers are recorded it is unavailable;
+retainer entry is not part of this workspace yet. The app uses
 `~/Library/Application Support/SoloEdge/ledger.soloedge.json`. For this development
 build, run only one instance at a time. There is no signed installer or Mac App
 Store release.

@@ -78,7 +78,7 @@ public struct Retainer: Sendable, Codable {
     }
 }
 
-public enum ReportPeriod: Sendable {
+public enum ReportPeriod: Hashable, Sendable {
     case month, quarter, year
 
     /// Fiscal years are named by the calendar year they begin in. A January fiscal year is calendar-year reporting.
@@ -116,6 +116,11 @@ public struct BusinessReport: Sendable {
     public let bankDeposits: [String: Decimal]
     public let pendingPayouts: [String: Decimal]
     public let closingMRR: [String: Decimal]
+
+    /// All reported currencies, including a currency used only for cash or MRR.
+    public var currencies: [String] {
+        Set(invoiceTotals.keys).union(bankDeposits.keys).union(closingMRR.keys).sorted()
+    }
 
     /// Cash movement by currency: bank deposits less recorded expenses. Unsettled
     /// processor receipts and billed invoices are not deposits. Processor fees

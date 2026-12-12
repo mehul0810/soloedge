@@ -72,7 +72,7 @@ private struct WorkspaceView: View {
                     }
                     hiddenLegacyNotice(snapshot)
 
-                    CashActivitySection(snapshot: snapshot) { amount, currency, date, memo in
+                    ExpenseSection(snapshot: snapshot) { amount, currency, date, memo in
                         do {
                             try model?.recordExpense(amount: amount, currency: currency, date: date, memo: memo)
                             return true
@@ -81,6 +81,8 @@ private struct WorkspaceView: View {
                             return false
                         }
                     }
+
+                    BusinessReportSection(snapshot: snapshot)
                 }
                 .formStyle(.grouped)
             } else if let failure {
