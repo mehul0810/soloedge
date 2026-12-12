@@ -64,7 +64,6 @@ import LedgerCore
             #expect(root["version"] as? Int == 1)
 
             let backupTarget = try LedgerFileStore(fileURL: dir.appendingPathComponent("restored.json"))
-            try backupTarget.save(LedgerSnapshot())
             try backupTarget.restore(from: export)
             #expect(try backupTarget.exportData() == export)
             let attributes = try FileManager.default.attributesOfItem(atPath: backupTarget.fileURL.path)
@@ -128,6 +127,42 @@ import LedgerCore
                 try store.restore(from: JSONSerialization.data(withJSONObject: repeatedMatch))
             }
             #expect(try Data(contentsOf: file) == before)
+        }
+    }
+
+    @Test func backupPreviewAndCreateOnlyRestoreNeverOverwrite() throws {
+        try withDirectory { dir in
+            let primary = try LedgerFileStore(fileURL: dir.appendingPathComponent("primary.soloedge.json"))
+            try primary.save(records())
+            let original = try Data(contentsOf: primary.fileURL)
+            let backup = dir.appendingPathComponent("private.soloedge.json")
+            try primary.saveBackup(to: backup)
+            let bytes = try Data(contentsOf: backup)
+            #expect(bytes == original)
+            let attributes = try FileManager.default.attributesOfItem(atPath: backup.path)
+            #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+            let preview = try LedgerFileStore.previewBackup(bytes)
+            #expect(preview.version == 1 && preview.invoices == 1 && preview.receipts == 1)
+            #expect(try Data(contentsOf: primary.fileURL) == original)
+
+            #expect(throws: LedgerStorageError.destinationExists) {
+                try primary.saveBackup(to: backup)
+            }
+            #expect(throws: LedgerStorageError.destinationExists) {
+                try primary.saveBackup(to: primary.fileURL)
+            }
+            #expect(throws: LedgerStorageError.destinationExists) { try primary.restore(preview) }
+            #expect(try Data(contentsOf: primary.fileURL) == original)
+
+            let fresh = try LedgerFileStore(fileURL: dir.appendingPathComponent("new.soloedge.json"))
+            var reopened = try InvoiceWorkspace(store: fresh)
+            #expect(reopened.canRestoreBackup && !fresh.hasSavedLedger)
+            #expect(throws: (any Error).self) { try fresh.restore(from: Data("broken".utf8)) }
+            #expect(!fresh.hasSavedLedger)
+            try reopened.restoreBackup(preview)
+            #expect(!reopened.canRestoreBackup)
+            #expect(try fresh.exportData() == original)
+            #expect(try Data(contentsOf: backup) == bytes)
         }
     }
 

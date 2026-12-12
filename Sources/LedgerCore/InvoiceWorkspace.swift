@@ -203,6 +203,16 @@ public struct InvoiceWorkspace {
         return additions.count
     }
 
+    public var canRestoreBackup: Bool { snapshot.isEmpty && !store.hasSavedLedger }
+
+    public func saveBackup(to destination: URL) throws { try store.saveBackup(to: destination) }
+
+    public mutating func restoreBackup(_ preview: LedgerBackupPreview) throws {
+        guard canRestoreBackup else { throw LedgerStorageError.destinationExists }
+        try store.restore(preview)
+        snapshot = preview.records
+    }
+
     private mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
                                receipts: [ClientReceipt]? = nil, expenses: [Expense]? = nil,
                                retainers: [Retainer]? = nil, payouts: [BankPayout]? = nil) throws {

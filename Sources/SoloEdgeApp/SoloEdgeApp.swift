@@ -118,6 +118,16 @@ private struct WorkspaceView: View {
                     }
 
                     BusinessReportSection(snapshot: snapshot)
+
+                    LedgerBackupSection(canSave: !snapshot.isEmpty, canRestore: model?.canRestoreBackup == true) { url in
+                        guard let model else { throw LedgerStorageError.invalidFileURL }
+                        try model.saveBackup(to: url)
+                    } restore: { preview in
+                        guard model != nil else { throw LedgerStorageError.invalidFileURL }
+                        try model?.restoreBackup(preview)
+                        companyID = model?.snapshot.companies.first?.id
+                        projectID = model?.snapshot.projects.first(where: { $0.companyID == companyID })?.id
+                    }
                 }
                 .formStyle(.grouped)
             } else if let failure {

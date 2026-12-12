@@ -148,14 +148,22 @@ Create a `LedgerSnapshot` from invoices, receipts, payouts, expenses and retaine
 Use `LedgerFileStore` with a file URL in an existing, app-owned directory such as
 Application Support. Use a name such as `ledger.soloedge.json` and keep real records
 out of source control. `save` validates the existing format before replacing it with
-an owner-only file. `load` reopens the snapshot; `exportData` returns a backup and
-`restore(from:)` validates it before replacing the current file.
+an owner-only file. Use **Save New Private Backup** to write all records to a
+new file in a private local folder. **Preview Backup File** checks the version
+and record consistency and shows counts without altering the ledger. Restore
+is only available before a workspace has saved a ledger file, and cannot
+replace any existing file. In code, `saveBackup(to:)` and `restore(from:)` both
+create a new file only. These operations require a filesystem that supports
+owner-only permissions and atomic no-replace writes. Files over 32 MiB are not
+supported by backup and restore.
 
 Version 1 uses decimal strings for money, UUIDs and structured transaction
 references for identity, and numeric dates measured in seconds since
 2001-01-01 00:00:00 UTC. Documents containing malformed records, unsupported
 versions, duplicate identities or invalid settlements are rejected. The
 replacement is atomic on the local filesystem, not a guarantee against power
-loss. The primary file and backup format are not encrypted. Use an app-owned
-directory and protect backups separately. This is a single-writer file: the
+loss. Validation is not proof of who created a backup and cannot detect
+all intentional changes. The primary file and backup format are not encrypted.
+Use an app-owned directory and protect backups separately. A private backup
+contains client and financial records; do not use it as an AI summary. This is a single-writer file: the
 app must serialize operations; there is no sync or multi-process editing.

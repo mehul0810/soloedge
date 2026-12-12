@@ -7,6 +7,9 @@ public enum LedgerStorageError: Error, Equatable {
     case duplicateRecord
     case nonFiniteDate
     case unableToWriteTemporaryFile
+    case destinationExists
+    case backupTooLarge
+    case privatePermissionsUnavailable
 }
 
 /// Validated records, independent of the file used to store them.
@@ -56,6 +59,11 @@ public struct LedgerSnapshot: Sendable {
         _ = try reconciledLedger()
     }
 
+    public var isEmpty: Bool {
+        companies.isEmpty && projects.isEmpty && invoices.isEmpty && receipts.isEmpty &&
+            payouts.isEmpty && expenses.isEmpty && retainers.isEmpty
+    }
+
     public func reconciledLedger() throws -> ReconciledLedger {
         try ReconciledLedger(invoices: invoices, receipts: receipts, payouts: payouts,
                              expenses: expenses, retainers: retainers)
@@ -73,6 +81,8 @@ public struct LedgerSnapshot: Sendable {
 /// Callers serialize logical read/modify/write operations.
 /// A successful save atomically replaces the previous file; this is not a transaction or sync engine.
 public struct LedgerFileStore: Sendable {
+    public static let backupLimitBytes = 32 * 1024 * 1024
+    private static let formatVersion = 1
     public let fileURL: URL
 
     public init(fileURL: URL) throws {
@@ -103,7 +113,7 @@ public struct LedgerFileStore: Sendable {
         try writeAtomically(data)
     }
 
-    private func writeAtomically(_ data: Data) throws {
+    private func writeAtomically(_ data: Data, onlyIfNew: Bool = false) throws {
         let manager = FileManager.default
         // Stage on the same volume. Neither the staged file nor the replacement
         // should inherit a potentially permissive process umask.
@@ -112,16 +122,28 @@ public struct LedgerFileStore: Sendable {
         try manager.createDirectory(at: staging, withIntermediateDirectories: false,
                                     attributes: [.posixPermissions: 0o700])
         defer { try? manager.removeItem(at: staging) }
+        func requirePermissions(_ permissions: Int, at url: URL) throws {
+            let attributes = try manager.attributesOfItem(atPath: url.path)
+            let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue
+            guard mode == permissions else { throw LedgerStorageError.privatePermissionsUnavailable }
+        }
+        try requirePermissions(0o700, at: staging)
         let stagedFile = staging.appendingPathComponent("snapshot.json")
         guard manager.createFile(atPath: stagedFile.path, contents: data,
                                  attributes: [.posixPermissions: 0o600]) else {
             throw LedgerStorageError.unableToWriteTemporaryFile
         }
+        try requirePermissions(0o600, at: stagedFile)
         try stagedFile.withUnsafeFileSystemRepresentation { source in
             try fileURL.withUnsafeFileSystemRepresentation { destination in
                 guard let source, let destination else { throw LedgerStorageError.invalidFileURL }
-                guard Darwin.rename(source, destination) == 0 else {
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                let result = onlyIfNew
+                    ? Darwin.renamex_np(source, destination, UInt32(RENAME_EXCL))
+                    : Darwin.rename(source, destination)
+                guard result == 0 else {
+                    let code = errno
+                    if onlyIfNew && code == EEXIST { throw LedgerStorageError.destinationExists }
+                    throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
                 }
             }
         }
@@ -132,10 +154,30 @@ public struct LedgerFileStore: Sendable {
         try Self.encode(load())
     }
 
-    /// Fully validate an incoming backup before changing the primary file.
-    public func restore(from data: Data) throws {
-        try save(Self.decode(data))
+    /// Creates a sensitive plaintext backup at a new destination. Existing entries
+    /// are left alone, even if they appear after the user selected the destination.
+    public func saveBackup(to destination: URL) throws {
+        let data = try exportData()
+        guard data.count <= Self.backupLimitBytes else { throw LedgerStorageError.backupTooLarge }
+        try LedgerFileStore(fileURL: destination).writeAtomically(data, onlyIfNew: true)
     }
+
+    /// Checks format and ledger consistency without writing to either file.
+    public static func previewBackup(_ data: Data) throws -> LedgerBackupPreview {
+        guard data.count <= backupLimitBytes else { throw LedgerStorageError.backupTooLarge }
+        return try LedgerBackupPreview(version: formatVersion, records: decode(data))
+    }
+
+    /// A backup can initialize a new ledger, never replace an existing file.
+    public func restore(from data: Data) throws {
+        try restore(Self.previewBackup(data))
+    }
+
+    public func restore(_ preview: LedgerBackupPreview) throws {
+        try writeAtomically(Self.encode(preview.records), onlyIfNew: true)
+    }
+
+    public var hasSavedLedger: Bool { FileManager.default.fileExists(atPath: fileURL.path) }
 
     private struct Header: Decodable { let version: Int }
 
@@ -154,7 +196,7 @@ public struct LedgerFileStore: Sendable {
         let encoder = JSONEncoder()
         // Dates use Foundation's default Double seconds since its 2001 reference date.
         encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(DocumentV1(version: 1, invoices: snapshot.invoices,
+        return try encoder.encode(DocumentV1(version: formatVersion, invoices: snapshot.invoices,
                                              receipts: snapshot.receipts, payouts: snapshot.payouts,
                                              expenses: snapshot.expenses, retainers: snapshot.retainers,
                                              companies: snapshot.companies, projects: snapshot.projects))
@@ -163,7 +205,7 @@ public struct LedgerFileStore: Sendable {
     private static func decode(_ data: Data) throws -> LedgerSnapshot {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard version == 1 else { throw LedgerStorageError.unsupportedVersion(version) }
+        guard version == formatVersion else { throw LedgerStorageError.unsupportedVersion(version) }
         let document = try decoder.decode(DocumentV1.self, from: data)
         return try LedgerSnapshot(invoices: document.invoices, receipts: document.receipts,
                                   payouts: document.payouts, expenses: document.expenses,
