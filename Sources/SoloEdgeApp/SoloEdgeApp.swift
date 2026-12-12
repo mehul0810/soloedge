@@ -23,6 +23,9 @@ private struct WorkspaceView: View {
     @State private var issued = Date.now
     @State private var due = Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
     @State private var failure: String?
+    @State private var exportedPDF: InvoicePDFExport?
+    @State private var choosingPDFDestination = false
+    @State private var pdfFilename = "SoloEdge-invoice-preview"
 
     var body: some View {
         Group {
@@ -127,7 +130,15 @@ private struct WorkspaceView: View {
         .task {
             if model == nil { loadWorkspace() }
         }
-        .alert("Could not save", isPresented: Binding(
+        .fileExporter(isPresented: $choosingPDFDestination, document: exportedPDF,
+                      contentType: .pdf, defaultFilename: pdfFilename) { result in
+            exportedPDF = nil
+            if case let .failure(error) = result,
+               (error as? CocoaError)?.code != .userCancelled {
+                failure = "The PDF could not be exported. Your ledger was not changed."
+            }
+        }
+        .alert("Could not complete the action", isPresented: Binding(
             get: { model != nil && failure != nil },
             set: { if !$0 { failure = nil } }
         )) {
@@ -148,7 +159,9 @@ private struct WorkspaceView: View {
             $0[$1.invoiceID, default: 0] += $1.gross.amount
         }
         ForEach(invoices.reversed(), id: \.id) { invoice in
-            SavedInvoiceRow(invoice: invoice, received: received[invoice.id, default: 0]) {
+            SavedInvoiceRow(invoice: invoice, received: received[invoice.id, default: 0], exportPreview: {
+                exportInvoice(invoice, from: snapshot)
+            }) {
                 do { try model?.markIssued(invoiceID: invoice.id) } catch { present(error) }
             } recordPayment: { amount, date in
                 do {
@@ -222,6 +235,18 @@ private struct WorkspaceView: View {
         } catch { present(error) }
     }
 
+    private func exportInvoice(_ invoice: Invoice, from snapshot: LedgerSnapshot) {
+        do {
+            let data = try InvoicePDF.render(invoiceID: invoice.id, in: snapshot, timeZone: .current)
+            exportedPDF = InvoicePDFExport(data: data)
+            let status = invoice.isDraft ? "draft" : "issued"
+            pdfFilename = "SoloEdge-\(status)-preview-\(invoice.id.uuidString.prefix(8))"
+            choosingPDFDestination = true
+        } catch {
+            failure = "Could not generate a PDF preview. Check that the invoice has a client company and project."
+        }
+    }
+
     private func present(_ error: any Error) {
         failure = switch error {
         case LedgerError.invalidCurrency: "Enter a valid three-letter currency code, such as INR or USD."
@@ -249,6 +274,7 @@ private struct WorkspaceView: View {
 private struct SavedInvoiceRow: View {
     let invoice: Invoice
     let received: Decimal
+    let exportPreview: () -> Void
     let markIssued: () -> Void
     let recordPayment: (String, Date) -> Bool
     let recordPlatformReceipt: (String, String, String, String, String, Date) -> Bool
@@ -267,6 +293,7 @@ private struct SavedInvoiceRow: View {
                     Text(invoice.id.uuidString).font(.caption.monospaced()).textSelection(.enabled)
                 }
             }
+            Button("Export PDF Preview…", action: exportPreview)
             if invoice.isDraft {
                 Button("Mark as Issued") { confirmIssuing = true }
                     .confirmationDialog("Mark this invoice as issued?", isPresented: $confirmIssuing) {

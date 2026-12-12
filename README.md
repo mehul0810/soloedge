@@ -40,9 +40,9 @@ verify runtime compatibility on that OS.
 ## Scope
 
 The prototype includes a local snapshot store and a minimal SwiftUI workspace.
-It does not create or send customer-facing invoices, assign legal invoice numbers,
-create PDFs, import provider statement formats, file taxes, connect to banks or payment providers,
-or use AI services.
+It can export a local PDF preview of an invoice record. It does not send invoices,
+assign invoice numbers, import provider statement formats, file taxes, connect to
+banks or payment providers, or use AI services.
 
 ## Try the local workspace
 
@@ -64,6 +64,17 @@ over the selected period. Select a project and use Project retainers to record
 a monthly, quarterly or annual amount and start date. An optional end date is
 the first day the retainer is inactive. Retainer entry does not issue invoices,
 record payments or contact a bank. If no retainers are recorded, MRR is unavailable.
+
+### Export a PDF preview
+
+Open a saved invoice and choose **Export PDF Preview**. Choose a destination
+in the save dialog; nothing is sent or shared. Drafts are marked **Draft —
+Not Issued** on every page. Issued records are also labeled preview copies.
+The PDF includes the client company, project, invoice and due dates, exact
+currency and amount, and the SoloEdge record UUID. The UUID is not an invoice
+number. Seller details, invoice line items, and payment terms are not in the
+data model yet, so use this PDF as a preview, not as the document you send a
+customer.
 
 ### Match platform payouts
 
