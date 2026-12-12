@@ -8,6 +8,8 @@ struct BusinessReportSection: View {
     @State private var period: ReportPeriod = .month
     @State private var anchorDate = Date.now
     @State private var yearStart = YearStart.april
+    @State private var summary: BusinessSummaryDocument?
+    @State private var summaryError = false
 
     private enum YearStart: Hashable {
         case january, april
@@ -28,8 +30,26 @@ struct BusinessReportSection: View {
                 }
             }
             DatePicker("Date within report period", selection: $anchorDate, displayedComponents: .date)
+            Button("Preview Shareable Summary…", action: prepareSummary)
+            if summaryError {
+                Text("Could not generate a shareable summary. The ledger was not changed.")
+                    .foregroundStyle(.secondary)
+            }
         }
+        .sheet(item: $summary) { BusinessSummaryPreview(summary: $0) }
         reportContent
+    }
+
+    private func prepareSummary() {
+        do {
+            let data = try ShareableBusinessSummary.json(from: snapshot, period: period,
+                                                         containing: anchorDate, timeZone: .current,
+                                                         fiscalYearStartMonth: yearStart.month)
+            summary = BusinessSummaryDocument(data: data)
+            summaryError = false
+        } catch {
+            summaryError = true
+        }
     }
 
     @ViewBuilder

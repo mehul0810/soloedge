@@ -131,6 +131,17 @@ receipts have generated references; this importer does not guess if a
 differently referenced payment is the same transaction. CSV import adds
 invoice receipts only, not settlements or expenses.
 
+### Share an aggregate summary with an AI tool (optional)
+
+With a month, quarter or year selected in **Business reports**, choose
+**Preview Shareable Summary** and inspect the exact JSON. Copy it or save it
+locally only if you want to use it elsewhere. SoloEdge does not connect to an
+AI service or send anything automatically. The export contains only the
+selected period, definitions, and totals by currency. It does not contain
+client or company names, invoice details, notes, account or transaction IDs,
+or filenames. Review the totals before sharing them; they can still be
+sensitive. This is not a backup or financial advice.
+
 ## Local snapshots and backups
 
 Create a `LedgerSnapshot` from invoices, receipts, payouts, expenses and retainers.
