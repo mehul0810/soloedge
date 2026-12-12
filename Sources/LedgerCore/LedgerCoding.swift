@@ -105,7 +105,7 @@ extension BankPayout {
 }
 
 extension Retainer {
-    enum CodingKeys: String, CodingKey { case id, amountPerTerm, monthsPerTerm, startsAt, endsAt }
+    enum CodingKeys: String, CodingKey { case id, projectID, amountPerTerm, monthsPerTerm, startsAt, endsAt }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -113,6 +113,7 @@ extension Retainer {
                       amountPerTerm: values.decode(Money.self, forKey: .amountPerTerm),
                       monthsPerTerm: values.decode(Int.self, forKey: .monthsPerTerm),
                       startsAt: values.decode(Date.self, forKey: .startsAt),
-                      endsAt: values.decodeIfPresent(Date.self, forKey: .endsAt))
+                      endsAt: values.decodeIfPresent(Date.self, forKey: .endsAt),
+                      projectID: values.decodeIfPresent(UUID.self, forKey: .projectID))
     }
 }

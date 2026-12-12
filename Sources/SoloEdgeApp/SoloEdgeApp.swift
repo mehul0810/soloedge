@@ -82,6 +82,21 @@ private struct WorkspaceView: View {
                         }
                     }
 
+                    if let projectID {
+                        RetainerSection(retainers: snapshot.retainers.filter { $0.projectID == projectID }) {
+                            amount, currency, term, start, end in
+                            do {
+                                try model?.addRetainer(projectID: projectID, amountPerTerm: amount, currency: currency,
+                                                       monthsPerTerm: term, startsAt: start, endsAt: end)
+                                return true
+                            } catch {
+                                present(error)
+                                return false
+                            }
+                        }
+                        .id(projectID)
+                    }
+
                     BusinessReportSection(snapshot: snapshot)
                 }
                 .formStyle(.grouped)
@@ -191,6 +206,7 @@ private struct WorkspaceView: View {
         case InvoiceWorkspaceError.invoiceAlreadyIssued: "This invoice is already marked as issued."
         case InvoiceWorkspaceError.invoiceNotFound: "The invoice no longer exists."
         case LedgerError.invalidDates: "The due date cannot be before the invoice date."
+        case ReconciliationError.invalidRetainer: "The first inactive date must be after the start date."
         case InvoiceWorkspaceError.emptyName: "Enter a name before saving."
         case InvoiceWorkspaceError.invalidProject: "Select an existing company and project."
         default: "Your previous records were not changed. Check that the ledger can be saved, then try again."

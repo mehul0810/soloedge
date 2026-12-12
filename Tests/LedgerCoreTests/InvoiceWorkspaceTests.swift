@@ -129,6 +129,47 @@ import LedgerCore
         }
     }
 
+    @Test func projectRetainersArePersistedAndOnlyAffectClosingRunRate() throws {
+        try withStore { store in
+            var workspace = try InvoiceWorkspace(store: store)
+            let company = try workspace.addCompany(name: "Example company")
+            let project = try workspace.addProject(name: "Example project", companyID: company.id)
+            let start = Date(timeIntervalSinceReferenceDate: 100)
+            let cutoff = start + 100
+            let baseline = try store.exportData()
+            #expect(throws: InvoiceWorkspaceError.invalidProject) {
+                try workspace.addRetainer(projectID: UUID(), amountPerTerm: "100", currency: "INR",
+                                          monthsPerTerm: 1, startsAt: start)
+            }
+            #expect(throws: ReconciliationError.invalidRetainer) {
+                try workspace.addRetainer(projectID: project.id, amountPerTerm: "100", currency: "INR",
+                                          monthsPerTerm: 1, startsAt: start, endsAt: start)
+            }
+            #expect(throws: ReconciliationError.invalidRetainer) {
+                try workspace.addRetainer(projectID: project.id, amountPerTerm: "100", currency: "INR",
+                                          monthsPerTerm: 0, startsAt: start)
+            }
+            #expect(try store.exportData() == baseline)
+            let monthly = try workspace.addRetainer(projectID: project.id, amountPerTerm: "500.50", currency: "INR",
+                                                    monthsPerTerm: 1, startsAt: start, endsAt: cutoff)
+            let annual = try workspace.addRetainer(projectID: project.id, amountPerTerm: "1200.60", currency: "USD",
+                                                   monthsPerTerm: 12, startsAt: cutoff)
+
+            let reopened = try InvoiceWorkspace(store: store).snapshot
+            #expect(reopened.retainers.map(\.id) == [monthly.id, annual.id])
+            #expect(reopened.retainers.allSatisfy { $0.projectID == project.id })
+            #expect(reopened.retainers[1].amountPerTerm.decimalText == "1200.6")
+            let reconciled = try reopened.reconciledLedger()
+            let prior = try reconciled.report(DateInterval(start: start - 1, end: start))
+            #expect(prior.closingMRR.isEmpty)
+            let first = try reconciled.report(DateInterval(start: start, end: cutoff))
+            #expect(first.closingMRR == ["INR": Decimal(string: "500.50")!])
+            let second = try reconciled.report(DateInterval(start: cutoff, duration: 100))
+            #expect(second.closingMRR == ["USD": Decimal(string: "100.05")!])
+            #expect(second.invoiceTotals.isEmpty && second.bankDeposits.isEmpty && second.cashActivity.isEmpty)
+        }
+    }
+
     @Test func existingReportingOnlySnapshotRemainsReadableAndIsNotDiscarded() throws {
         try withStore { store in
             let date = Date(timeIntervalSinceReferenceDate: 100)

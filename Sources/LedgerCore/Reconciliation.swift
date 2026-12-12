@@ -64,17 +64,18 @@ public struct BankPayout: Equatable, Sendable, Codable {
 
 public struct Retainer: Sendable, Codable {
     public let id: UUID
+    public let projectID: UUID?
     public let amountPerTerm: Money
     public let monthsPerTerm: Int
     public let startsAt: Date
     public let endsAt: Date?
 
     public init(id: UUID, amountPerTerm: Money, monthsPerTerm: Int,
-                startsAt: Date, endsAt: Date? = nil) throws {
+                startsAt: Date, endsAt: Date? = nil, projectID: UUID? = nil) throws {
         guard monthsPerTerm > 0, endsAt.map({ $0 > startsAt }) ?? true
         else { throw ReconciliationError.invalidRetainer }
-        (self.id, self.amountPerTerm, self.monthsPerTerm, self.startsAt, self.endsAt)
-            = (id, amountPerTerm, monthsPerTerm, startsAt, endsAt)
+        (self.id, self.projectID, self.amountPerTerm, self.monthsPerTerm, self.startsAt, self.endsAt)
+            = (id, projectID, amountPerTerm, monthsPerTerm, startsAt, endsAt)
     }
 }
 

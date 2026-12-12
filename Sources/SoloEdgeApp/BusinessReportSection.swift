@@ -53,7 +53,7 @@ struct BusinessReportSection: View {
             Section {
                 Text("Billed and collected track invoices. Net bank cash is deposits minus recorded expenses, not profit.")
                 if snapshot.retainers.isEmpty {
-                    Text("Closing MRR is unavailable. No retainers are recorded, and this app cannot add them yet.")
+                    Text("Closing MRR is unavailable. Select a project and add a retainer to start tracking it.")
                 } else {
                     Text("Closing MRR is the monthly run rate of active retainers at period close, not a total of receipts.")
                 }

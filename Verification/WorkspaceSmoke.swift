@@ -36,7 +36,13 @@ import Foundation
                                                        memo: "Fictional supplies")
             let afterExpense = try workspace.snapshot.reconciledLedger().report(window)
             precondition(afterExpense.cashActivity["INR"]?.net == Decimal(string: "475.45"))
-            print("\(issued.id.uuidString) \(workspace.snapshot.receipts[0].reference.externalID) \(expense.id.uuidString)")
+            let monthly = try workspace.addRetainer(projectID: project.id, amountPerTerm: "500.50", currency: "INR",
+                                                    monthsPerTerm: 1, startsAt: day, endsAt: day + 86400)
+            let annual = try workspace.addRetainer(projectID: project.id, amountPerTerm: "1200", currency: "USD",
+                                                   monthsPerTerm: 12, startsAt: day + 86400)
+            let firstDay = try workspace.snapshot.reconciledLedger().report(DateInterval(start: day, duration: 86400))
+            precondition(firstDay.closingMRR == ["INR": Decimal(string: "500.50")!])
+            print("\(issued.id.uuidString) \(workspace.snapshot.receipts[0].reference.externalID) \(expense.id.uuidString) \(monthly.id.uuidString) \(annual.id.uuidString)")
         case "reopen":
             let snapshot = workspace.snapshot
             precondition(snapshot.companies.count == 1 && snapshot.projects.count == 1 && snapshot.invoices.count == 1)
@@ -52,7 +58,11 @@ import Foundation
             print("A fresh process reopened the linked invoice and payment, retaining exact billed and outstanding amounts.")
             precondition(snapshot.expenses.count == 1 && snapshot.expenses[0].memo == "Fictional supplies")
             precondition(paid.cashActivity["INR"]?.net == Decimal(string: "475.45"))
-            print("\(invoice.id.uuidString) \(snapshot.receipts[0].reference.externalID) \(snapshot.expenses[0].id.uuidString)")
+            precondition(snapshot.retainers.count == 2 && snapshot.retainers.allSatisfy { $0.projectID == project.id })
+            precondition(snapshot.retainers[0].amountPerTerm.decimalText == "500.5")
+            precondition(paid.closingMRR == ["USD": 100] && paid.invoiceTotals["USD"] == nil)
+            print("Reopened the linked retainers. The ended monthly term is excluded, and USD 1200 per year reports USD 100 closing MRR.")
+            print("\(invoice.id.uuidString) \(snapshot.receipts[0].reference.externalID) \(snapshot.expenses[0].id.uuidString) \(snapshot.retainers[0].id.uuidString) \(snapshot.retainers[1].id.uuidString)")
         default:
             preconditionFailure("Expected create or reopen")
         }

@@ -40,6 +40,9 @@ public struct LedgerSnapshot: Sendable {
             }
             return project.companyID == invoice.companyID
         }) else { throw InvoiceWorkspaceError.invalidProject }
+        guard retainers.allSatisfy({ retainer in
+            retainer.projectID.map { projectsByID[$0] != nil } ?? true
+        }) else { throw InvoiceWorkspaceError.invalidProject }
         self.companies = companies
         self.projects = projects
         let dates = invoices.flatMap { [$0.issued, $0.due] } + receipts.map(\.receivedAt)

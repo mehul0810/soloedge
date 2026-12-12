@@ -60,8 +60,10 @@ The date range uses the Mac's time zone and currencies are reported separately.
 Billed invoices, customer receipts, bank deposits and net bank cash are
 separate. Net bank cash is bank deposits minus recorded expenses, not profit.
 Closing MRR is the monthly rate of active retainers at period close, not a sum
-over the selected period. If no retainers are recorded it is unavailable;
-retainer entry is not part of this workspace yet. The app uses
+over the selected period. Select a project and use Project retainers to record
+a monthly, quarterly or annual amount and start date. An optional end date is
+the first day the retainer is inactive. Retainer entry does not issue invoices,
+record payments or contact a bank. If no retainers are recorded, MRR is unavailable. The app uses
 `~/Library/Application Support/SoloEdge/ledger.soloedge.json`. For this development
 build, run only one instance at a time. There is no signed installer or Mac App
 Store release.

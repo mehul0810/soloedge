@@ -137,11 +137,28 @@ public struct InvoiceWorkspace {
         return expense
     }
 
+    /// Records a run-rate input only. It does not create an invoice, a receipt,
+    /// or a payment schedule. An end date is the first day it is inactive.
+    @discardableResult
+    public mutating func addRetainer(projectID: UUID, amountPerTerm: String, currency: String,
+                                     monthsPerTerm: Int, startsAt: Date, endsAt: Date? = nil) throws -> Retainer {
+        guard snapshot.projects.contains(where: { $0.id == projectID }) else {
+            throw InvoiceWorkspaceError.invalidProject
+        }
+        let retainer = try Retainer(id: UUID(), amountPerTerm: Money(exactText: amountPerTerm, currency: currency),
+                                    monthsPerTerm: monthsPerTerm, startsAt: startsAt, endsAt: endsAt,
+                                    projectID: projectID)
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
+                 retainers: snapshot.retainers + [retainer])
+        return retainer
+    }
+
     private mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
-                               receipts: [ClientReceipt]? = nil, expenses: [Expense]? = nil) throws {
+                               receipts: [ClientReceipt]? = nil, expenses: [Expense]? = nil,
+                               retainers: [Retainer]? = nil) throws {
         let updated = try LedgerSnapshot(invoices: invoices, receipts: receipts ?? snapshot.receipts,
                                          payouts: snapshot.payouts, expenses: expenses ?? snapshot.expenses,
-                                         retainers: snapshot.retainers, companies: companies, projects: projects)
+                                         retainers: retainers ?? snapshot.retainers, companies: companies, projects: projects)
         try store.save(updated)
         snapshot = updated
     }
