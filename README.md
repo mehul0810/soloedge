@@ -41,7 +41,7 @@ verify runtime compatibility on that OS.
 
 The prototype includes a local snapshot store and a minimal SwiftUI workspace.
 It does not create or send customer-facing invoices, assign legal invoice numbers,
-create PDFs, import statements, file taxes, connect to banks or payment providers,
+create PDFs, import provider statement formats, file taxes, connect to banks or payment providers,
 or use AI services.
 
 ## Try the local workspace
@@ -96,6 +96,29 @@ xcrun swiftc -target arm64-apple-macosx15.0 -swift-version 6 -warnings-as-errors
 
 Reporting-only snapshots without company or project names remain readable. Those
 invoices are preserved but are not listed under a named project.
+
+### Generic payment CSV
+
+Use **Preview Generic Payment CSV** to inspect rows before importing. This local
+template is not a bank or payment-provider statement format. Use UTF-8, the
+header below, and up to 1,000 records (1 MiB). Replace the example IDs with the
+**Invoice ID** shown on an issued invoice. Dates use the Mac’s time zone.
+
+```csv
+kind,platform,account,reference,invoice_id,gross,fee,currency,received_on
+direct,Example Bank,Operating,EX-100,00000000-0000-4000-8000-000000000001,1250.50,,INR,2027-04-02
+platform,Example Processor,Primary,EX-200,00000000-0000-4000-8000-000000000002,50.25,1.05,USD,2027-04-02
+```
+
+Use whole or decimal amounts without grouping separators and the invoice’s
+currency. Leave fees blank for direct receipts or if the platform charged no
+fee. Standard CSV quotes are supported, but field values cannot span lines.
+Match existing platform records using exactly the same source kind, platform
+name, account label, and receipt reference. Exact repeats are skipped;
+conflicts and invalid rows block the entire import. Manually entered direct
+receipts have generated references; this importer does not guess if a
+differently referenced payment is the same transaction. CSV import adds
+invoice receipts only, not settlements or expenses.
 
 ## Local snapshots and backups
 

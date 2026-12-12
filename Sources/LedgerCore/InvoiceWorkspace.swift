@@ -190,6 +190,19 @@ public struct InvoiceWorkspace {
         return retainer
     }
 
+    /// Call only after explicit confirmation of the displayed preview. If a
+    /// manual payment changed the ledger in the meantime, preview it again.
+    @discardableResult
+    public mutating func commitPaymentImport(_ preview: PaymentImportPreview) throws -> Int {
+        guard !preview.hasErrors else { throw PaymentCSVError.invalidRows }
+        guard preview.originalReceipts == snapshot.receipts else { throw PaymentCSVError.stalePreview }
+        let additions = preview.additions
+        guard !additions.isEmpty else { return 0 }
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
+                 receipts: snapshot.receipts + additions)
+        return additions.count
+    }
+
     private mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
                                receipts: [ClientReceipt]? = nil, expenses: [Expense]? = nil,
                                retainers: [Retainer]? = nil, payouts: [BankPayout]? = nil) throws {

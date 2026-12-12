@@ -109,6 +109,11 @@ private struct WorkspaceView: View {
                         }
                     }
 
+                    PaymentImportSection(snapshot: snapshot) { preview in
+                        guard model != nil else { throw PaymentCSVError.stalePreview }
+                        return try model?.commitPaymentImport(preview) ?? 0
+                    }
+
                     BusinessReportSection(snapshot: snapshot)
                 }
                 .formStyle(.grouped)
@@ -257,6 +262,11 @@ private struct SavedInvoiceRow: View {
         DisclosureGroup {
             LabeledContent("Invoice date", value: invoice.issued.formatted(date: .abbreviated, time: .omitted))
             LabeledContent("Due date", value: invoice.due.formatted(date: .abbreviated, time: .omitted))
+            if !invoice.isDraft {
+                LabeledContent("Invoice ID") {
+                    Text(invoice.id.uuidString).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
             if invoice.isDraft {
                 Button("Mark as Issued") { confirmIssuing = true }
                     .confirmationDialog("Mark this invoice as issued?", isPresented: $confirmIssuing) {
