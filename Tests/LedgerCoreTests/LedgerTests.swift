@@ -56,5 +56,5 @@ private func date(_ day: Int) -> Date { Date(timeIntervalSince1970: Double(day *
     #expect(try ledger.report(from: date(1), to: date(4))["USD"]?.spent == Decimal(string: "0.30"))
     #expect(try ledger.report(from: date(4), to: date(5)).isEmpty)
     #expect(throws: LedgerError.invalidDates) { try ledger.report(from: date(4), to: date(4)) }
-    #expect(throws: LedgerError.invalidCurrency) { try Money(1, "BAD") }
+    #expect(throws: LedgerError.invalidCurrency) { try Money(1, "ZZZ") }
 }
