@@ -1,0 +1,16 @@
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+.DS_Store
+*.xcuserstate
+
+# Local records and backups
+.local/
+Backups/
+*.sqlite*
+*.db
+*.csv
+*.pdf
+.env
+.env.*

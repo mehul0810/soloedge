@@ -1,0 +1,200 @@
+import Foundation
+
+public enum ReconciliationError: Error, Equatable {
+    case invalidReference, conflictingReference, invalidFee, invalidPayout, alreadySettled, invalidRetainer
+}
+
+public struct PaymentSource: Hashable, Sendable {
+    public let platform: String
+    public let account: String
+    public let kind: Kind
+
+    public enum Kind: Hashable, Sendable { case directBank, intermediary }
+
+    public init(platform: String, account: String, kind: Kind) throws {
+        guard !platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw ReconciliationError.invalidReference }
+        (self.platform, self.account, self.kind) = (platform, account, kind)
+    }
+}
+
+public struct TransactionReference: Hashable, Sendable {
+    public let source: PaymentSource
+    public let externalID: String
+
+    public init(source: PaymentSource, externalID: String) throws {
+        let normalized = externalID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { throw ReconciliationError.invalidReference }
+        (self.source, self.externalID) = (source, normalized)
+    }
+}
+
+public struct ClientReceipt: Equatable, Sendable {
+    public let reference: TransactionReference
+    public let invoiceID: UUID
+    public let gross: Money
+    public let fee: Money?
+    public let receivedAt: Date
+    public var net: Decimal { gross.amount - (fee?.amount ?? 0) }
+
+    public init(reference: TransactionReference, invoiceID: UUID, gross: Money,
+                fee: Money? = nil, receivedAt: Date) throws {
+        if let fee {
+            guard fee.currency == gross.currency, fee.amount <= gross.amount
+            else { throw ReconciliationError.invalidFee }
+        }
+        (self.reference, self.invoiceID, self.gross, self.fee, self.receivedAt)
+            = (reference, invoiceID, gross, fee, receivedAt)
+    }
+}
+
+public struct BankPayout: Equatable, Sendable {
+    public let reference: TransactionReference
+    public let receiptReferences: Set<TransactionReference>
+    public let bankAmount: Money
+    public let depositedAt: Date
+
+    public init(reference: TransactionReference, receiptReferences: Set<TransactionReference>,
+                bankAmount: Money, depositedAt: Date) {
+        (self.reference, self.receiptReferences, self.bankAmount, self.depositedAt)
+            = (reference, receiptReferences, bankAmount, depositedAt)
+    }
+}
+
+public struct Retainer: Sendable {
+    public let id: UUID
+    public let amountPerTerm: Money
+    public let monthsPerTerm: Int
+    public let startsAt: Date
+    public let endsAt: Date?
+
+    public init(id: UUID, amountPerTerm: Money, monthsPerTerm: Int,
+                startsAt: Date, endsAt: Date? = nil) throws {
+        guard monthsPerTerm > 0, endsAt.map({ $0 > startsAt }) ?? true
+        else { throw ReconciliationError.invalidRetainer }
+        (self.id, self.amountPerTerm, self.monthsPerTerm, self.startsAt, self.endsAt)
+            = (id, amountPerTerm, monthsPerTerm, startsAt, endsAt)
+    }
+}
+
+public enum ReportPeriod: Sendable {
+    case month, quarter, year
+
+    /// Fiscal years are named by the calendar year they begin in. A January fiscal year is calendar-year reporting.
+    public func interval(containing instant: Date, in timeZone: TimeZone,
+                         fiscalYearStartMonth: Int = 4) throws -> DateInterval {
+        guard (1...12).contains(fiscalYearStartMonth) else { throw LedgerError.invalidDates }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard let month = calendar.dateInterval(of: .month, for: instant)?.start
+        else { throw LedgerError.invalidDates }
+        let monthNumber = calendar.component(.month, from: month)
+        let fiscalOffset = (monthNumber - fiscalYearStartMonth + 12) % 12
+        let shift: Int, length: Int
+        switch self {
+        case .month: (shift, length) = (0, 1)
+        case .quarter: (shift, length) = (fiscalOffset % 3, 3)
+        case .year: (shift, length) = (fiscalOffset, 12)
+        }
+        guard let start = calendar.date(byAdding: .month, value: -shift, to: month),
+              let end = calendar.date(byAdding: .month, value: length, to: start)
+        else { throw LedgerError.invalidDates }
+        return DateInterval(start: start, end: end)
+    }
+}
+
+public struct BusinessReport: Sendable {
+    public let invoiceTotals: [String: Totals]
+    public let fees: [String: Decimal]
+    public let bankDeposits: [String: Decimal]
+    public let pendingPayouts: [String: Decimal]
+    public let closingMRR: [String: Decimal]
+}
+
+/// An immutable calculation slice. Inputs use synthetic/manual transaction references, not provider APIs.
+public struct ReconciledLedger: Sendable {
+    private let ledger: Ledger
+    private let receipts: [TransactionReference: ClientReceipt]
+    private let payouts: [TransactionReference: BankPayout]
+    private let settlementDates: [TransactionReference: Date]
+    private let retainers: [Retainer]
+
+    public init(invoices: [Invoice], receipts: [ClientReceipt], payouts: [BankPayout],
+                expenses: [Expense] = [], retainers: [Retainer] = []) throws {
+        let receiptIndex = try Self.indexing(receipts, by: \.reference)
+        let payoutIndex = try Self.indexing(payouts, by: \.reference)
+        let ledger = try Ledger(invoices: invoices, payments: receiptIndex.values.map {
+            Payment(invoiceID: $0.invoiceID, money: $0.gross, date: $0.receivedAt)
+        }, expenses: expenses)
+        guard Set(retainers.map(\.id)).count == retainers.count else {
+            throw ReconciliationError.invalidRetainer
+        }
+
+        var settlementDates: [TransactionReference: Date] = [:]
+        for payout in payoutIndex.values {
+            guard payout.reference.source.kind == .intermediary, !payout.receiptReferences.isEmpty
+            else { throw ReconciliationError.invalidPayout }
+            var sourceCurrencies: Set<String> = []
+            var net = Decimal.zero
+            for reference in payout.receiptReferences {
+                guard let receipt = receiptIndex[reference], reference.source == payout.reference.source,
+                      receipt.receivedAt <= payout.depositedAt
+                else { throw ReconciliationError.invalidPayout }
+                guard settlementDates.updateValue(payout.depositedAt, forKey: reference) == nil
+                else { throw ReconciliationError.alreadySettled }
+                sourceCurrencies.insert(receipt.gross.currency)
+                net += receipt.net
+            }
+            guard sourceCurrencies.count == 1, net > 0,
+                  !sourceCurrencies.contains(payout.bankAmount.currency) || net == payout.bankAmount.amount
+            else { throw ReconciliationError.invalidPayout }
+        }
+        (self.ledger, self.receipts, self.payouts, self.settlementDates, self.retainers)
+            = (ledger, receiptIndex, payoutIndex, settlementDates, retainers)
+    }
+
+    public func report(_ interval: DateInterval) throws -> BusinessReport {
+        let outstanding = try ledger.report(from: interval.start, to: interval.end)
+        var fees: [String: Decimal] = [:], deposits: [String: Decimal] = [:]
+        var pending: [String: Decimal] = [:], recurring: [String: Decimal] = [:]
+        func inside(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
+        for receipt in receipts.values where receipt.receivedAt < interval.end {
+            let currency = receipt.gross.currency
+            if inside(receipt.receivedAt), let fee = receipt.fee {
+                fees[currency, default: 0] += fee.amount
+            }
+            if receipt.reference.source.kind == .directBank {
+                if inside(receipt.receivedAt) { deposits[currency, default: 0] += receipt.net }
+            } else if settlementDates[receipt.reference].map({ $0 >= interval.end }) ?? true {
+                pending[currency, default: 0] += receipt.net
+            }
+        }
+        for payout in payouts.values where inside(payout.depositedAt) {
+            deposits[payout.bankAmount.currency, default: 0] += payout.bankAmount.amount
+        }
+        // Closing MRR is a snapshot immediately before the half-open period ends, never a sum of months.
+        for retainer in retainers where retainer.startsAt < interval.end
+            && (retainer.endsAt.map { $0 >= interval.end } ?? true) {
+            recurring[retainer.amountPerTerm.currency, default: 0]
+                += retainer.amountPerTerm.amount / Decimal(retainer.monthsPerTerm)
+        }
+        return BusinessReport(invoiceTotals: outstanding, fees: fees, bankDeposits: deposits,
+                              pendingPayouts: pending, closingMRR: recurring)
+    }
+
+    /// Exact duplicate input is safe to replay. Conflicting rows require correction, not silent overwrite.
+    private static func indexing<Value: Equatable>(
+        _ values: [Value], by key: KeyPath<Value, TransactionReference>
+    ) throws -> [TransactionReference: Value] {
+        var index: [TransactionReference: Value] = [:]
+        for value in values {
+            let reference = value[keyPath: key]
+            if let existing = index[reference], existing != value {
+                throw ReconciliationError.conflictingReference
+            }
+            index[reference] = value
+        }
+        return index
+    }
+}
