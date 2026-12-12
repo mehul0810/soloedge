@@ -44,6 +44,12 @@ It can export a local PDF preview of an invoice record. It does not send invoice
 assign invoice numbers, import provider statement formats, file taxes, connect to
 banks or payment providers, or use AI services.
 
+## Review the MVP safely
+
+Use the [disposable demo walkthrough](Verification/MVP-ACCEPTANCE.md) for a
+synthetic ledger and keyboard-first acceptance checklist. Demo mode is opt-in
+and cannot use the regular Application Support ledger.
+
 ## Try the local workspace
 
 On Apple Silicon with macOS 15 or later and Swift 6, run `swift run SoloEdge`.

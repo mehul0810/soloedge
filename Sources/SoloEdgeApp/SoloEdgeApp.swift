@@ -14,6 +14,7 @@ struct SoloEdgeApp: App {
 
 private struct WorkspaceView: View {
     @State private var model: InvoiceWorkspace?
+    @State private var demoMode = false
     @State private var companyID: UUID?
     @State private var projectID: UUID?
     @State private var companyName = ""
@@ -27,6 +28,13 @@ private struct WorkspaceView: View {
         Group {
             if let snapshot = model?.snapshot {
                 Form {
+                    if demoMode {
+                        Section {
+                            Text("Disposable demo workspace. Your regular SoloEdge ledger is not open.")
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                    }
+
                     Section("Companies") {
                         Picker("Company", selection: $companyID) {
                             Text("Select company").tag(nil as UUID?)
@@ -207,18 +215,20 @@ private struct WorkspaceView: View {
 
     private func loadWorkspace() {
         do {
-            let files = FileManager.default
-            let support = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                        appropriateFor: nil, create: true)
-            let directory = support.appendingPathComponent("SoloEdge", isDirectory: true)
-            try files.createDirectory(at: directory, withIntermediateDirectories: true,
-                                      attributes: [.posixPermissions: 0o700])
-            let store = try LedgerFileStore(fileURL: directory.appendingPathComponent("ledger.soloedge.json"))
+            let location = try LedgerLaunchLocation.prepare(arguments: Array(CommandLine.arguments.dropFirst()),
+                                                            applicationSupport: {
+                try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                            appropriateFor: nil, create: true)
+            })
+            let store = try LedgerFileStore(fileURL: location.fileURL)
             model = try InvoiceWorkspace(store: store)
+            demoMode = location.isDemo
             companyID = model?.snapshot.companies.first?.id
             projectID = model?.snapshot.projects.first(where: { $0.companyID == companyID })?.id
         } catch {
-            failure = "Your records were not changed. Check that the SoloEdge data file is readable and supported."
+            failure = CommandLine.arguments.count > 1
+                ? "The demo workspace could not be opened safely. The regular ledger was not opened."
+                : "Your records were not changed. Check that the SoloEdge data file is readable and supported."
         }
     }
 
