@@ -83,8 +83,8 @@ import LedgerCore
 
             #expect(throws: (any Error).self) { try store.restore(from: Data("{".utf8)) }
             var future = root
-            future["version"] = 2
-            #expect(throws: LedgerStorageError.unsupportedVersion(2)) {
+            future["version"] = 3
+            #expect(throws: LedgerStorageError.unsupportedVersion(3)) {
                 try store.restore(from: JSONSerialization.data(withJSONObject: future))
             }
 
@@ -170,9 +170,9 @@ import LedgerCore
         try withDirectory { dir in
             let file = dir.appendingPathComponent("ledger.json")
             let store = try LedgerFileStore(fileURL: file)
-            let future = Data(#"{"version":2}"#.utf8)
+            let future = Data(#"{"version":3}"#.utf8)
             try future.write(to: file)
-            #expect(throws: LedgerStorageError.unsupportedVersion(2)) {
+            #expect(throws: LedgerStorageError.unsupportedVersion(3)) {
                 try store.save(LedgerSnapshot())
             }
             #expect(try Data(contentsOf: file) == future)

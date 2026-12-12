@@ -50,9 +50,7 @@ On Apple Silicon with macOS 15 or later and Swift 6, run `swift run SoloEdge`.
 Add a company, then a project and an invoice draft with an amount, currency and
 dates. Use a single total or turn on **Use line items** to enter descriptions and
 positive amounts in the invoice currency. The draft total is the exact decimal
-sum. Existing single-total invoices still work unchanged. Use this or a newer
-build to reopen itemized ledgers; older builds do not preserve line items when
-saving. Expand a saved draft and mark it issued to include it in billed totals.
+sum. Existing single-total invoices still work unchanged. Expand a saved draft and mark it issued to include it in billed totals.
 This does not send anything. On an issued invoice, enter a bank payment you have
 already received in that invoice's currency. Partial payments reduce outstanding
 balances without changing the billed amount. Quit and reopen SoloEdge to see
@@ -160,7 +158,21 @@ create a new file only. These operations require a filesystem that supports
 owner-only permissions and atomic no-replace writes. Files over 32 MiB are not
 supported by backup and restore.
 
-Version 1 uses decimal strings for money, UUIDs and structured transaction
+### File compatibility and rollback
+
+Single-total ledgers still use format 1. Any ledger or backup saved with line
+items uses format 2, which older SoloEdge builds refuse to open or overwrite.
+Opening a ledger or previewing a backup does not rewrite it. The short-lived
+prototype that first supported line items wrote them in format 1. This build
+opens those files unchanged; its next explicit save writes format 2. To protect
+one without changing the original, use **Save New Private Backup**. That copy
+uses format 2 right away.
+
+Before going back to a pre-itemization build, keep the itemized ledger and a
+protected backup intact. An older build can only use a separate, known
+single-total format-1 copy. No downgrade that discards line items is provided.
+
+Both formats use decimal strings for money, UUIDs and structured transaction
 references for identity, and numeric dates measured in seconds since
 2001-01-01 00:00:00 UTC. Documents containing malformed records, unsupported
 versions, duplicate identities or invalid settlements are rejected. The

@@ -35,7 +35,7 @@ import Foundation
             let copy = try Data(contentsOf: backup)
             precondition(copy == original)
             let preview = try LedgerFileStore.previewBackup(copy)
-            precondition(preview.version == 1 && preview.companies == 1 && preview.projects == 1 &&
+            precondition(preview.version == 2 && preview.companies == 1 && preview.projects == 1 &&
                          preview.invoices == 1 && preview.receipts == 1 && preview.payouts == 1 &&
                          preview.expenses == 1 && preview.retainers == 1)
             precondition(!target.hasSavedLedger)

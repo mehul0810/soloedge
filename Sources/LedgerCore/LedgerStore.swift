@@ -82,7 +82,8 @@ public struct LedgerSnapshot: Sendable {
 /// A successful save atomically replaces the previous file; this is not a transaction or sync engine.
 public struct LedgerFileStore: Sendable {
     public static let backupLimitBytes = 32 * 1024 * 1024
-    private static let formatVersion = 1
+    private static let baseVersion = 1
+    private static let itemizedVersion = 2
     public let fileURL: URL
 
     public init(fileURL: URL) throws {
@@ -91,7 +92,7 @@ public struct LedgerFileStore: Sendable {
     }
 
     public func load() throws -> LedgerSnapshot {
-        try Self.decode(Data(contentsOf: fileURL))
+        try Self.decode(Data(contentsOf: fileURL)).records
     }
 
     public func loadOrCreateEmpty() throws -> LedgerSnapshot {
@@ -165,7 +166,7 @@ public struct LedgerFileStore: Sendable {
     /// Checks format and ledger consistency without writing to either file.
     public static func previewBackup(_ data: Data) throws -> LedgerBackupPreview {
         guard data.count <= backupLimitBytes else { throw LedgerStorageError.backupTooLarge }
-        return try LedgerBackupPreview(version: formatVersion, records: decode(data))
+        return try decode(data)
     }
 
     /// A backup can initialize a new ledger, never replace an existing file.
@@ -181,7 +182,7 @@ public struct LedgerFileStore: Sendable {
 
     private struct Header: Decodable { let version: Int }
 
-    private struct DocumentV1: Codable {
+    private struct SnapshotDocument: Codable {
         let version: Int
         let invoices: [Invoice]
         let receipts: [ClientReceipt]
@@ -196,20 +197,28 @@ public struct LedgerFileStore: Sendable {
         let encoder = JSONEncoder()
         // Dates use Foundation's default Double seconds since its 2001 reference date.
         encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(DocumentV1(version: formatVersion, invoices: snapshot.invoices,
+        // Version 1 readers ignore optional line fields. A document that has
+        // any line items must use a version those readers reject before decoding.
+        let version = snapshot.invoices.contains { !$0.lines.isEmpty } ? itemizedVersion : baseVersion
+        return try encoder.encode(SnapshotDocument(version: version, invoices: snapshot.invoices,
                                              receipts: snapshot.receipts, payouts: snapshot.payouts,
                                              expenses: snapshot.expenses, retainers: snapshot.retainers,
                                              companies: snapshot.companies, projects: snapshot.projects))
     }
 
-    private static func decode(_ data: Data) throws -> LedgerSnapshot {
+    private static func decode(_ data: Data) throws -> LedgerBackupPreview {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard version == formatVersion else { throw LedgerStorageError.unsupportedVersion(version) }
-        let document = try decoder.decode(DocumentV1.self, from: data)
-        return try LedgerSnapshot(invoices: document.invoices, receipts: document.receipts,
-                                  payouts: document.payouts, expenses: document.expenses,
-                                  retainers: document.retainers, companies: document.companies ?? [],
-                                  projects: document.projects ?? [])
+        guard version == baseVersion || version == itemizedVersion else {
+            throw LedgerStorageError.unsupportedVersion(version)
+        }
+        let document = try decoder.decode(SnapshotDocument.self, from: data)
+        // An early prototype used optional lines in version 1. Preserve those
+        // records on read; an explicit save or backup writes version 2.
+        let records = try LedgerSnapshot(invoices: document.invoices, receipts: document.receipts,
+                                         payouts: document.payouts, expenses: document.expenses,
+                                         retainers: document.retainers, companies: document.companies ?? [],
+                                         projects: document.projects ?? [])
+        return LedgerBackupPreview(version: version, records: records)
     }
 }

@@ -20,6 +20,7 @@ import Testing
     let legacyJSON = try #require(JSONSerialization.jsonObject(with: legacyData) as? [String: Any])
     let invoice = try #require((legacyJSON["invoices"] as? [[String: Any]])?.first)
     #expect(invoice["lines"] == nil)
+    #expect(legacyJSON["version"] as? Int == 1)
     #expect(try InvoiceWorkspace(store: store).snapshot.invoices[0].lines.isEmpty)
     #expect(try Data(contentsOf: store.fileURL) == original)
 
@@ -53,6 +54,8 @@ import Testing
     #expect(issued.id == draft.id && issued.lines == draft.lines && issued.total == draft.total)
     let receipt = try model.recordBankPayment(invoiceID: issued.id, amount: "25.20", receivedAt: date)
     let ledger = try store.exportData()
+    let itemized = try LedgerFileStore.previewBackup(ledger)
+    #expect(itemized.version == 2)
     let copy = try LedgerFileStore(fileURL: directory.appendingPathComponent("restored.soloedge.json"))
     try copy.restore(from: ledger)
     let reopened = try InvoiceWorkspace(store: copy).snapshot
@@ -71,4 +74,22 @@ import Testing
         try LedgerFileStore.previewBackup(JSONSerialization.data(withJSONObject: tampered))
     }
     #expect(try store.exportData() == ledger)
+
+    // Interim build fixtures had line items in version 1. Merely loading one
+    // must not mutate it. Explicit writes promote the same records to v2.
+    var interim = try #require(JSONSerialization.jsonObject(with: ledger) as? [String: Any])
+    interim["version"] = 1
+    let interimData = try JSONSerialization.data(withJSONObject: interim, options: [.sortedKeys])
+    let old = try LedgerFileStore(fileURL: directory.appendingPathComponent("interim.soloedge.json"))
+    try interimData.write(to: old.fileURL)
+    #expect(try LedgerFileStore.previewBackup(interimData).version == 1)
+    let loaded = try old.load()
+    #expect(loaded.invoices[1].lines == [analysis, build] && loaded.receipts == [receipt])
+    #expect(try Data(contentsOf: old.fileURL) == interimData)
+    let protectedCopy = directory.appendingPathComponent("protected.soloedge.json")
+    try old.saveBackup(to: protectedCopy)
+    #expect(try LedgerFileStore.previewBackup(Data(contentsOf: protectedCopy)).version == 2)
+    #expect(try Data(contentsOf: old.fileURL) == interimData)
+    try old.save(loaded)
+    #expect(try Data(contentsOf: old.fileURL) == ledger)
 }
