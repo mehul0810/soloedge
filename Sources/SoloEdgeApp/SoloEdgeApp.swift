@@ -97,6 +97,18 @@ private struct WorkspaceView: View {
                         .id(projectID)
                     }
 
+                    PlatformSettlementSection(snapshot: snapshot) { source, reference, receipts, amount, currency, date in
+                        do {
+                            try model?.recordPlatformSettlement(source: source, reference: reference,
+                                                               receiptReferences: receipts, bankAmount: amount,
+                                                               bankCurrency: currency, depositedAt: date)
+                            return true
+                        } catch {
+                            present(error)
+                            return false
+                        }
+                    }
+
                     BusinessReportSection(snapshot: snapshot)
                 }
                 .formStyle(.grouped)
@@ -136,6 +148,15 @@ private struct WorkspaceView: View {
             } recordPayment: { amount, date in
                 do {
                     try model?.recordBankPayment(invoiceID: invoice.id, amount: amount, receivedAt: date)
+                    return true
+                } catch {
+                    present(error)
+                    return false
+                }
+            } recordPlatformReceipt: { platform, account, reference, gross, fee, date in
+                do {
+                    try model?.recordPlatformPayment(invoiceID: invoice.id, platform: platform, account: account,
+                                                     reference: reference, gross: gross, fee: fee, receivedAt: date)
                     return true
                 } catch {
                     present(error)
@@ -206,6 +227,12 @@ private struct WorkspaceView: View {
         case InvoiceWorkspaceError.invoiceAlreadyIssued: "This invoice is already marked as issued."
         case InvoiceWorkspaceError.invoiceNotFound: "The invoice no longer exists."
         case LedgerError.invalidDates: "The due date cannot be before the invoice date."
+        case ReconciliationError.invalidReference: "Enter a platform, account, and unique transaction reference."
+        case ReconciliationError.invalidFee: "The fee cannot exceed the gross receipt."
+        case ReconciliationError.invalidPayout:
+            "Match receipts from one platform account and currency. The deposit date must not precede the receipts. Same-currency deposits must equal the net receipts."
+        case ReconciliationError.alreadySettled: "One or more selected receipts already belong to a payout."
+        case LedgerStorageError.duplicateRecord: "That transaction reference is already recorded for this platform account."
         case ReconciliationError.invalidRetainer: "The first inactive date must be after the start date."
         case InvoiceWorkspaceError.emptyName: "Enter a name before saving."
         case InvoiceWorkspaceError.invalidProject: "Select an existing company and project."
@@ -219,6 +246,7 @@ private struct SavedInvoiceRow: View {
     let received: Decimal
     let markIssued: () -> Void
     let recordPayment: (String, Date) -> Bool
+    let recordPlatformReceipt: (String, String, String, String, String, Date) -> Bool
     @State private var confirmIssuing = false
     @State private var amount = ""
     @State private var receivedOn = Date.now
@@ -246,6 +274,7 @@ private struct SavedInvoiceRow: View {
                         if recordPayment(amount, Calendar.current.startOfDay(for: receivedOn)) { amount = "" }
                     }
                     .disabled(amount.isEmpty)
+                    PlatformReceiptForm(currency: invoice.total.currency, save: recordPlatformReceipt)
                 }
             }
         } label: {

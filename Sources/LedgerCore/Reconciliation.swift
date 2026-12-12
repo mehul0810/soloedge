@@ -177,6 +177,18 @@ public struct ReconciledLedger: Sendable {
             = (ledger, receiptIndex, payoutIndex, settlementDates, retainers)
     }
 
+    /// Recorded processor receipts that are not attached to a saved bank payout.
+    /// This is a matching queue, not the pending balance for a historical period.
+    public var unsettledReceipts: [ClientReceipt] {
+        receipts.values.filter {
+            $0.reference.source.kind == .intermediary && settlementDates[$0.reference] == nil
+        }.sorted {
+            let lhs = $0.reference, rhs = $1.reference
+            return ($0.receivedAt, lhs.source.platform, lhs.source.account, lhs.externalID) <
+                ($1.receivedAt, rhs.source.platform, rhs.source.account, rhs.externalID)
+        }
+    }
+
     public func report(_ interval: DateInterval) throws -> BusinessReport {
         let outstanding = try ledger.report(from: interval.start, to: interval.end)
         var fees: [String: Decimal] = [:], deposits: [String: Decimal] = [:]

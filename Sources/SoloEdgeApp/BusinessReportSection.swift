@@ -48,6 +48,8 @@ struct BusinessReportSection: View {
             }
             ForEach(report.currencies, id: \.self) { currency in
                 CurrencyReportRow(currency: currency, totals: report.invoiceTotals[currency], cash: cash[currency],
+                                  platformFees: report.fees[currency, default: 0],
+                                  pendingProceeds: report.pendingPayouts[currency, default: 0],
                                   closingMRR: snapshot.retainers.isEmpty ? nil : report.closingMRR[currency, default: 0])
             }
             Section {
@@ -70,6 +72,8 @@ private struct CurrencyReportRow: View {
     let currency: String
     let totals: Totals?
     let cash: CashActivity?
+    let platformFees: Decimal
+    let pendingProceeds: Decimal
     let closingMRR: Decimal?
 
     var body: some View {
@@ -77,6 +81,8 @@ private struct CurrencyReportRow: View {
             LabeledContent("Billed", value: (totals?.invoiced ?? 0).description)
             LabeledContent("Collected", value: (totals?.received ?? 0).description)
             LabeledContent("Outstanding at close", value: (totals?.outstanding ?? 0).description)
+            LabeledContent("Platform fees", value: platformFees.description)
+            LabeledContent("Pending platform proceeds at close", value: pendingProceeds.description)
             LabeledContent("Bank deposits", value: (cash?.bankDeposits ?? 0).description)
             LabeledContent("Recorded expenses", value: (cash?.expenses ?? 0).description)
             LabeledContent("Net bank cash", value: (cash?.net ?? 0).description)

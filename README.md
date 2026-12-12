@@ -63,7 +63,22 @@ Closing MRR is the monthly rate of active retainers at period close, not a sum
 over the selected period. Select a project and use Project retainers to record
 a monthly, quarterly or annual amount and start date. An optional end date is
 the first day the retainer is inactive. Retainer entry does not issue invoices,
-record payments or contact a bank. If no retainers are recorded, MRR is unavailable. The app uses
+record payments or contact a bank. If no retainers are recorded, MRR is unavailable.
+
+### Match platform payouts
+
+For an issued invoice, record either a payment already deposited directly in
+the bank or a platform receipt. Enter the receipt's gross amount, optional fee
+in the invoice currency, and unique reference. Use the same platform name and
+account label for receipts to be bundled together. These are local labels,
+not connected accounts; no platform login, data import or API is used.
+
+In Platform payouts, select unsettled receipts from one platform account and
+currency. Enter the payout reference, deposit date, and the actual amount and
+currency received at the bank. A payout can settle multiple whole receipts.
+The app does not infer an exchange rate and does not count payouts as new
+invoice collections. Partial payouts against an individual receipt, refunds,
+and chargebacks are not part of this workflow. The app uses
 `~/Library/Application Support/SoloEdge/ledger.soloedge.json`. For this development
 build, run only one instance at a time. There is no signed installer or Mac App
 Store release.

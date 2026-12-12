@@ -126,6 +126,43 @@ public struct InvoiceWorkspace {
         return receipt
     }
 
+    /// Records an invoice receipt before a payment platform deposits it in the bank.
+    @discardableResult
+    public mutating func recordPlatformPayment(invoiceID: UUID, platform: String, account: String,
+                                               reference: String, gross: String, fee: String = "",
+                                               receivedAt: Date) throws -> ClientReceipt {
+        guard let invoice = snapshot.invoices.first(where: { $0.id == invoiceID }) else {
+            throw InvoiceWorkspaceError.invoiceNotFound
+        }
+        guard !invoice.isDraft else { throw InvoiceWorkspaceError.invoiceNotIssued }
+        let source = try PaymentSource(platform: platform.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       kind: .intermediary)
+        let currency = invoice.total.currency
+        let feeText = fee.trimmingCharacters(in: .whitespacesAndNewlines)
+        let receipt = try ClientReceipt(reference: TransactionReference(source: source, externalID: reference),
+                                        invoiceID: invoice.id, gross: Money(exactText: gross, currency: currency),
+                                        fee: feeText.isEmpty ? nil : Money(exactText: feeText, currency: currency),
+                                        receivedAt: receivedAt)
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
+                 receipts: snapshot.receipts + [receipt])
+        return receipt
+    }
+
+    /// Takes the bank's actual deposit amount and currency, never an inferred FX rate.
+    @discardableResult
+    public mutating func recordPlatformSettlement(source: PaymentSource, reference: String,
+                                                  receiptReferences: Set<TransactionReference>, bankAmount: String,
+                                                  bankCurrency: String, depositedAt: Date) throws -> BankPayout {
+        let payout = try BankPayout(reference: TransactionReference(source: source, externalID: reference),
+                                    receiptReferences: receiptReferences,
+                                    bankAmount: Money(exactText: bankAmount, currency: bankCurrency),
+                                    depositedAt: depositedAt)
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
+                 payouts: snapshot.payouts + [payout])
+        return payout
+    }
+
     @discardableResult
     public mutating func recordExpense(amount: String, currency: String, date: Date,
                                       memo: String = "") throws -> Expense {
@@ -155,9 +192,9 @@ public struct InvoiceWorkspace {
 
     private mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
                                receipts: [ClientReceipt]? = nil, expenses: [Expense]? = nil,
-                               retainers: [Retainer]? = nil) throws {
+                               retainers: [Retainer]? = nil, payouts: [BankPayout]? = nil) throws {
         let updated = try LedgerSnapshot(invoices: invoices, receipts: receipts ?? snapshot.receipts,
-                                         payouts: snapshot.payouts, expenses: expenses ?? snapshot.expenses,
+                                         payouts: payouts ?? snapshot.payouts, expenses: expenses ?? snapshot.expenses,
                                          retainers: retainers ?? snapshot.retainers, companies: companies, projects: projects)
         try store.save(updated)
         snapshot = updated
