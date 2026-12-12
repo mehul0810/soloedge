@@ -48,7 +48,11 @@ banks or payment providers, or use AI services.
 
 On Apple Silicon with macOS 15 or later and Swift 6, run `swift run SoloEdge`.
 Add a company, then a project and an invoice draft with an amount, currency and
-dates. Expand a saved draft and mark it issued to include it in billed totals.
+dates. Use a single total or turn on **Use line items** to enter descriptions and
+positive amounts in the invoice currency. The draft total is the exact decimal
+sum. Existing single-total invoices still work unchanged. Use this or a newer
+build to reopen itemized ledgers; older builds do not preserve line items when
+saving. Expand a saved draft and mark it issued to include it in billed totals.
 This does not send anything. On an issued invoice, enter a bank payment you have
 already received in that invoice's currency. Partial payments reduce outstanding
 balances without changing the billed amount. Quit and reopen SoloEdge to see
@@ -71,10 +75,9 @@ Open a saved invoice and choose **Export PDF Preview**. Choose a destination
 in the save dialog; nothing is sent or shared. Drafts are marked **Draft —
 Not Issued** on every page. Issued records are also labeled preview copies.
 The PDF includes the client company, project, invoice and due dates, exact
-currency and amount, and the SoloEdge record UUID. The UUID is not an invoice
-number. Seller details, invoice line items, and payment terms are not in the
-data model yet, so use this PDF as a preview, not as the document you send a
-customer.
+currency and amount, any saved line items, and the SoloEdge record UUID. The UUID
+is not an invoice number. Seller details and payment terms are not in the data
+model yet, so use this PDF as a preview, not as the document you send a customer.
 
 ### Match platform payouts
 

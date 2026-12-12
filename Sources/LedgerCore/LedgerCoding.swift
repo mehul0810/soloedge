@@ -25,7 +25,10 @@ extension Money {
 }
 
 extension Invoice {
-    enum CodingKeys: String, CodingKey { case id, companyID, projectID, total, issued, due, isDraft }
+    enum CodingKeys: String, CodingKey {
+        case id, companyID, projectID, total, issued, due, isDraft
+        case storedLines = "lines"
+    }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -35,7 +38,8 @@ extension Invoice {
                       total: values.decode(Money.self, forKey: .total),
                       issued: values.decode(Date.self, forKey: .issued),
                       due: values.decode(Date.self, forKey: .due),
-                      isDraft: values.decode(Bool.self, forKey: .isDraft))
+                      isDraft: values.decode(Bool.self, forKey: .isDraft),
+                      lines: values.decodeIfPresent([InvoiceLine].self, forKey: .storedLines) ?? [])
     }
 }
 

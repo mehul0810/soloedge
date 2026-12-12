@@ -18,10 +18,6 @@ private struct WorkspaceView: View {
     @State private var projectID: UUID?
     @State private var companyName = ""
     @State private var projectName = ""
-    @State private var amount = ""
-    @State private var currency = "INR"
-    @State private var issued = Date.now
-    @State private var due = Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
     @State private var failure: String?
     @State private var exportedPDF: InvoicePDFExport?
     @State private var choosingPDFDestination = false
@@ -60,15 +56,21 @@ private struct WorkspaceView: View {
                     }
                     .disabled(companyID == nil)
 
-                    Section("New invoice draft") {
-                        TextField("Amount (e.g. 1250.50)", text: $amount)
-                        TextField("Currency code", text: $currency)
-                        DatePicker("Invoice date", selection: $issued, displayedComponents: .date)
-                        DatePicker("Due date", selection: $due, displayedComponents: .date)
-                        Button("Save Draft", action: addDraft)
-                            .disabled(amount.isEmpty || currency.isEmpty)
+                    if let projectID {
+                        InvoiceDraftSection { entry, issued, due in
+                            guard model != nil else { throw InvoiceWorkspaceError.invalidProject }
+                            switch entry {
+                            case let .total(amount, currency):
+                                try model?.addDraft(projectID: projectID, amount: amount, currency: currency,
+                                                    issued: issued, due: due)
+                            case let .itemized(lines):
+                                try model?.addDraft(projectID: projectID, lines: lines, issued: issued, due: due)
+                            }
+                        } showError: { error in
+                            present(error)
+                        }
+                        .id(projectID)
                     }
-                    .disabled(projectID == nil)
 
                     Section("Saved invoices") {
                         invoiceList(snapshot)
@@ -235,16 +237,6 @@ private struct WorkspaceView: View {
         } catch { present(error) }
     }
 
-    private func addDraft() {
-        guard let projectID else { return }
-        let calendar = Calendar.current
-        do {
-            try model?.addDraft(projectID: projectID, amount: amount, currency: currency,
-                                issued: calendar.startOfDay(for: issued), due: calendar.startOfDay(for: due))
-            amount = ""
-        } catch { present(error) }
-    }
-
     private func exportInvoice(_ invoice: Invoice, from snapshot: LedgerSnapshot) {
         do {
             let data = try InvoicePDF.render(invoiceID: invoice.id, in: snapshot, timeZone: .current)
@@ -266,6 +258,9 @@ private struct WorkspaceView: View {
         case InvoiceWorkspaceError.invoiceNotIssued: "Mark this draft as issued before recording a payment."
         case InvoiceWorkspaceError.invoiceAlreadyIssued: "This invoice is already marked as issued."
         case InvoiceWorkspaceError.invoiceNotFound: "The invoice no longer exists."
+        case InvoiceLineError.emptyDescription: "Enter a description for each line."
+        case InvoiceLineError.currencyMismatch: "All lines must use the invoice currency."
+        case InvoiceLineError.inexactTotal: "These amounts cannot be added exactly. Review the line amounts."
         case LedgerError.invalidDates: "The due date cannot be before the invoice date."
         case ReconciliationError.invalidReference: "Enter a platform, account, and unique transaction reference."
         case ReconciliationError.invalidFee: "The fee cannot exceed the gross receipt."
@@ -302,6 +297,10 @@ private struct SavedInvoiceRow: View {
                 LabeledContent("Invoice ID") {
                     Text(invoice.id.uuidString).font(.caption.monospaced()).textSelection(.enabled)
                 }
+            }
+            ForEach(invoice.lines) { line in
+                LabeledContent(line.description, value: "\(line.amount.currency) \(line.amount.decimalText)")
+                    .monospacedDigit()
             }
             Button("Export PDF Preview…", action: exportPreview)
             if invoice.isDraft {

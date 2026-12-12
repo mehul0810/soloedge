@@ -19,8 +19,10 @@ import Testing
     calendar.timeZone = zone
     let issuedAt = try #require(calendar.date(from: DateComponents(year: 2027, month: 4, day: 1)))
     let due = try #require(calendar.date(byAdding: .day, value: 30, to: issuedAt))
-    let draft = try workspace.addDraft(projectID: project.id, amount: "1234.1234567890123456789",
-                                       currency: "USD", issued: issuedAt, due: due)
+    let longLine = try InvoiceLine(description: "Detailed Review " + String(repeating: "sample description ", count: 170)
+                                    + "EndOfLineDescription",
+                                    amount: Money(exactText: "1234.1234567890123456789", currency: "USD"))
+    let draft = try workspace.addDraft(projectID: project.id, lines: [longLine], issued: issuedAt, due: due)
     let candidate = try workspace.addDraft(projectID: project.id, amount: "5050.05",
                                            currency: "INR", issued: issuedAt, due: due)
     let issued = try workspace.markIssued(invoiceID: candidate.id)
@@ -35,11 +37,12 @@ import Testing
     let draftDocument = try #require(PDFDocument(data: draftPDF))
     let issuedDocument = try #require(PDFDocument(data: issuedPDF))
     #expect(draftDocument.pageCount > 1)
-    #expect(issuedDocument.pageCount == draftDocument.pageCount)
+    #expect(issuedDocument.pageCount <= draftDocument.pageCount)
     let draftText = try #require(draftDocument.string)
     let issuedText = try #require(issuedDocument.string)
     #expect(draftText.contains("USD 1234.1234567890123456789"))
     #expect(draftText.contains(draft.id.uuidString))
+    #expect(draftText.contains("Line 1") && draftText.contains("Detailed Review") && draftText.contains("EndOfLineDescription"))
     #expect(issuedText.contains("INR 5050.05") && issuedText.contains(issued.id.uuidString))
     #expect(issuedText.contains("2027-04-01") && issuedText.contains("2027-05-01"))
     #expect(issuedText.contains("Fictional Company") && issuedText.contains("EndOfCompany"))

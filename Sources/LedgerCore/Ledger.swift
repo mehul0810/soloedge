@@ -25,10 +25,18 @@ public struct Invoice: Sendable, Codable {
     public let issued: Date
     public let due: Date
     public let isDraft: Bool
+    private let storedLines: [InvoiceLine]?
+    public var lines: [InvoiceLine] { storedLines ?? [] }
 
     public init(id: UUID, companyID: UUID, projectID: UUID, total: Money,
-                issued: Date, due: Date, isDraft: Bool = false) throws {
+                issued: Date, due: Date, isDraft: Bool = false, lines: [InvoiceLine] = []) throws {
         guard due >= issued else { throw LedgerError.invalidDates }
+        if !lines.isEmpty {
+            let lineTotal = try InvoiceLine.total(for: lines)
+            guard lineTotal.currency == total.currency else { throw InvoiceLineError.currencyMismatch }
+            guard lineTotal == total else { throw InvoiceLineError.totalMismatch }
+        }
+        storedLines = lines.isEmpty ? nil : lines
         (self.id, self.companyID, self.projectID, self.total, self.issued, self.due, self.isDraft)
             = (id, companyID, projectID, total, issued, due, isDraft)
     }

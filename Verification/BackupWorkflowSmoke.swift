@@ -14,8 +14,10 @@ import Foundation
             var model = try InvoiceWorkspace(store: current)
             let company = try model.addCompany(name: "Fictional Company")
             let project = try model.addProject(name: "Fictional Project", companyID: company.id)
-            let draft = try model.addDraft(projectID: project.id, amount: "200.1234567890123456", currency: "USD",
-                                           issued: date, due: date + 10)
+            let prep = try InvoiceLine(description: "Fictional preparation", amount: Money(exactText: "100.10", currency: "USD"))
+            let build = try InvoiceLine(description: "Fictional implementation",
+                                         amount: Money(exactText: "100.0234567890123456", currency: "USD"))
+            let draft = try model.addDraft(projectID: project.id, lines: [prep, build], issued: date, due: date + 10)
             try model.markIssued(invoiceID: draft.id)
             let receipt = try model.recordPlatformPayment(invoiceID: draft.id, platform: "Fictional processor", account: "main",
                                                           reference: "receipt", gross: "20.50", fee: "0.5", receivedAt: date)
@@ -41,6 +43,7 @@ import Foundation
             try newLedger.restoreBackup(preview)
             let reopened = try InvoiceWorkspace(store: target).snapshot
             precondition(reopened.invoices[0].total.decimalText == "200.1234567890123456")
+            precondition(reopened.invoices[0].lines.map(\.description) == ["Fictional preparation", "Fictional implementation"])
             precondition(reopened.payouts[0].receiptReferences == [reopened.receipts[0].reference])
             let report = try reopened.reconciledLedger().report(DateInterval(start: date, duration: 12))
             precondition(report.closingMRR["USD"] == Decimal(string: "100.05"))

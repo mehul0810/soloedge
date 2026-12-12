@@ -84,9 +84,23 @@ public struct InvoiceWorkspace {
         guard let project = snapshot.projects.first(where: { $0.id == projectID }) else {
             throw InvoiceWorkspaceError.invalidProject
         }
-        let total = try Money(exactText: amount, currency: currency)
+        return try saveDraft(project: project, total: Money(exactText: amount, currency: currency),
+                             issued: issued, due: due, lines: [])
+    }
+
+    @discardableResult
+    public mutating func addDraft(projectID: UUID, lines: [InvoiceLine], issued: Date, due: Date) throws -> Invoice {
+        guard let project = snapshot.projects.first(where: { $0.id == projectID }) else {
+            throw InvoiceWorkspaceError.invalidProject
+        }
+        return try saveDraft(project: project, total: InvoiceLine.total(for: lines),
+                             issued: issued, due: due, lines: lines)
+    }
+
+    private mutating func saveDraft(project: ClientProject, total: Money, issued: Date,
+                                    due: Date, lines: [InvoiceLine]) throws -> Invoice {
         let invoice = try Invoice(id: UUID(), companyID: project.companyID, projectID: project.id,
-                                  total: total, issued: issued, due: due, isDraft: true)
+                                  total: total, issued: issued, due: due, isDraft: true, lines: lines)
         try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices + [invoice])
         return invoice
     }
@@ -101,7 +115,7 @@ public struct InvoiceWorkspace {
         let draft = snapshot.invoices[index]
         guard draft.isDraft else { throw InvoiceWorkspaceError.invoiceAlreadyIssued }
         let invoice = try Invoice(id: draft.id, companyID: draft.companyID, projectID: draft.projectID,
-                                  total: draft.total, issued: draft.issued, due: draft.due)
+                                  total: draft.total, issued: draft.issued, due: draft.due, lines: draft.lines)
         var invoices = snapshot.invoices
         invoices[index] = invoice
         try save(companies: snapshot.companies, projects: snapshot.projects, invoices: invoices)

@@ -44,7 +44,14 @@ public enum InvoicePDF {
         field("SoloEdge record reference", invoice.id.uuidString)
         field("Client company", singleParagraph(company.name))
         field("Project", singleParagraph(project.name))
-        content.append(attributed("This preview omits seller details, line items, and payment terms.", size: 11))
+        for (index, line) in invoice.lines.enumerated() {
+            field("Line \(index + 1) · \(line.amount.currency) \(line.amount.decimalText)",
+                  singleParagraph(line.description))
+        }
+        let limitations = invoice.lines.isEmpty
+            ? "This preview omits seller details, line items, and payment terms."
+            : "This preview omits seller details and payment terms."
+        content.append(attributed(limitations, size: 11))
 
         let layout = CTFramesetterCreateWithAttributedString(content as CFAttributedString)
         let body = CGPath(rect: CGRect(x: 48, y: 65, width: paper.width - 96, height: paper.height - 190),
