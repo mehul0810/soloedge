@@ -52,7 +52,11 @@ dates. Expand a saved draft and mark it issued to include it in billed totals.
 This does not send anything. On an issued invoice, enter a bank payment you have
 already received in that invoice's currency. Partial payments reduce outstanding
 balances without changing the billed amount. Quit and reopen SoloEdge to see
-the saved invoices and payments. The app uses
+the saved invoices and payments. Business expenses can be recorded separately with
+an amount, currency, date and optional note. The workspace shows the ten most
+recent expenses and this month's cash activity per currency. Net cash movement
+means bank deposits minus recorded expenses; it does not include unsettled
+payouts or unpaid invoices and is not a profit or recurring-revenue figure. The app uses
 `~/Library/Application Support/SoloEdge/ledger.soloedge.json`. For this development
 build, run only one instance at a time. There is no signed installer or Mac App
 Store release.

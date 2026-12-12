@@ -32,7 +32,11 @@ import Foundation
             precondition(paid.invoiceTotals["INR"]?.outstanding == Decimal(string: "12498.6234567890123456789"))
             precondition(paid.invoiceTotals["INR"]?.received == Decimal(string: "500.50"))
             print("Created fictional hierarchy; draft adds no revenue, issue adds billed, partial payment reduces outstanding.")
-            print("\(issued.id.uuidString) \(workspace.snapshot.receipts[0].reference.externalID)")
+            let expense = try workspace.recordExpense(amount: "25.05", currency: "INR", date: day + 86400,
+                                                       memo: "Fictional supplies")
+            let afterExpense = try workspace.snapshot.reconciledLedger().report(window)
+            precondition(afterExpense.cashActivity["INR"]?.net == Decimal(string: "475.45"))
+            print("\(issued.id.uuidString) \(workspace.snapshot.receipts[0].reference.externalID) \(expense.id.uuidString)")
         case "reopen":
             let snapshot = workspace.snapshot
             precondition(snapshot.companies.count == 1 && snapshot.projects.count == 1 && snapshot.invoices.count == 1)
@@ -46,7 +50,9 @@ import Foundation
             precondition(paid.invoiceTotals["INR"]?.received == Decimal(string: "500.50"))
             precondition(paid.invoiceTotals["INR"]?.outstanding == Decimal(string: "12498.6234567890123456789"))
             print("A fresh process reopened the linked invoice and payment, retaining exact billed and outstanding amounts.")
-            print("\(invoice.id.uuidString) \(snapshot.receipts[0].reference.externalID)")
+            precondition(snapshot.expenses.count == 1 && snapshot.expenses[0].memo == "Fictional supplies")
+            precondition(paid.cashActivity["INR"]?.net == Decimal(string: "475.45"))
+            print("\(invoice.id.uuidString) \(snapshot.receipts[0].reference.externalID) \(snapshot.expenses[0].id.uuidString)")
         default:
             preconditionFailure("Expected create or reopen")
         }

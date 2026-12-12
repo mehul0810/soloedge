@@ -84,6 +84,51 @@ import LedgerCore
         }
     }
 
+    @Test func manualExpensePersistsAndCashSummaryKeepsCurrenciesAndUnsettledReceiptsSeparate() throws {
+        try withStore { store in
+            var workspace = try InvoiceWorkspace(store: store)
+            let company = try workspace.addCompany(name: "Example")
+            let project = try workspace.addProject(name: "Example Project", companyID: company.id)
+            let date = Date(timeIntervalSinceReferenceDate: 100)
+            let draft = try workspace.addDraft(projectID: project.id, amount: "100", currency: "INR",
+                                               issued: date, due: date + 100)
+            try workspace.markIssued(invoiceID: draft.id)
+            try workspace.recordBankPayment(invoiceID: draft.id, amount: "25.05", receivedAt: date)
+            var data = try store.exportData()
+            #expect(throws: LedgerError.invalidMoney) {
+                try workspace.recordExpense(amount: "-1", currency: "INR", date: date)
+            }
+            #expect(try store.exportData() == data)
+            let expense = try workspace.recordExpense(amount: "10.02", currency: "INR", date: date, memo: "  Supplies  ")
+            try workspace.recordExpense(amount: "1.20", currency: "USD", date: date)
+            try workspace.recordExpense(amount: "400", currency: "INR", date: date + 60)
+
+            // Add a processor receipt already in the model, but not in the bank.
+            let snapshot = workspace.snapshot
+            let platform = try PaymentSource(platform: "Example processor", account: "fixture", kind: .intermediary)
+            let pending = try ClientReceipt(reference: TransactionReference(source: platform, externalID: "example"),
+                                            invoiceID: draft.id, gross: Money(10, "INR"), fee: Money(1, "INR"),
+                                            receivedAt: date)
+            try store.save(LedgerSnapshot(invoices: snapshot.invoices, receipts: snapshot.receipts + [pending],
+                                          expenses: snapshot.expenses, companies: snapshot.companies,
+                                          projects: snapshot.projects))
+            data = try store.exportData()
+
+            let reopened = try InvoiceWorkspace(store: store).snapshot
+            #expect(reopened.expenses[0].id == expense.id && reopened.expenses[0].memo == "Supplies")
+            #expect(reopened.expenses[1].memo == nil)
+            let report = try reopened.reconciledLedger().report(DateInterval(start: date, duration: 60))
+            #expect(report.invoiceTotals["INR"]?.invoiced == 100)
+            #expect(report.pendingPayouts["INR"] == 9)
+            #expect(report.cashActivity["INR"]?.bankDeposits == Decimal(string: "25.05"))
+            #expect(report.cashActivity["INR"]?.expenses == Decimal(string: "10.02"))
+            #expect(report.cashActivity["INR"]?.net == Decimal(string: "15.03"))
+            #expect(report.cashActivity["USD"]?.bankDeposits == 0)
+            #expect(report.cashActivity["USD"]?.net == Decimal(string: "-1.20"))
+            #expect(try store.exportData() == data)
+        }
+    }
+
     @Test func existingReportingOnlySnapshotRemainsReadableAndIsNotDiscarded() throws {
         try withStore { store in
             let date = Date(timeIntervalSinceReferenceDate: 100)

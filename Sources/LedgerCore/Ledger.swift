@@ -47,8 +47,9 @@ public struct Expense: Sendable, Codable {
     public let id: UUID
     public let money: Money
     public let date: Date
-    public init(id: UUID = UUID(), money: Money, date: Date) {
-        (self.id, self.money, self.date) = (id, money, date)
+    public let memo: String?
+    public init(id: UUID = UUID(), money: Money, date: Date, memo: String? = nil) {
+        (self.id, self.money, self.date, self.memo) = (id, money, date, memo)
     }
 }
 

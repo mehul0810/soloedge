@@ -104,12 +104,29 @@ public enum ReportPeriod: Sendable {
     }
 }
 
+public struct CashActivity: Equatable, Sendable {
+    public let bankDeposits: Decimal
+    public let expenses: Decimal
+    public var net: Decimal { bankDeposits - expenses }
+}
+
 public struct BusinessReport: Sendable {
     public let invoiceTotals: [String: Totals]
     public let fees: [String: Decimal]
     public let bankDeposits: [String: Decimal]
     public let pendingPayouts: [String: Decimal]
     public let closingMRR: [String: Decimal]
+
+    /// Cash movement by currency: bank deposits less recorded expenses. Unsettled
+    /// processor receipts and billed invoices are not deposits. Processor fees
+    /// already withheld from deposits are not deducted again.
+    public var cashActivity: [String: CashActivity] {
+        var rows = bankDeposits.mapValues { CashActivity(bankDeposits: $0, expenses: 0) }
+        for (currency, totals) in invoiceTotals where totals.spent != 0 {
+            rows[currency] = CashActivity(bankDeposits: bankDeposits[currency, default: 0], expenses: totals.spent)
+        }
+        return rows
+    }
 }
 
 /// An immutable calculation slice. Inputs use synthetic/manual transaction references, not provider APIs.

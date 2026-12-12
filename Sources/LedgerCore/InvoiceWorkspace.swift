@@ -126,10 +126,21 @@ public struct InvoiceWorkspace {
         return receipt
     }
 
+    @discardableResult
+    public mutating func recordExpense(amount: String, currency: String, date: Date,
+                                      memo: String = "") throws -> Expense {
+        let description = memo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expense = try Expense(money: Money(exactText: amount, currency: currency), date: date,
+                                  memo: description.isEmpty ? nil : description)
+        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
+                 expenses: snapshot.expenses + [expense])
+        return expense
+    }
+
     private mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
-                               receipts: [ClientReceipt]? = nil) throws {
+                               receipts: [ClientReceipt]? = nil, expenses: [Expense]? = nil) throws {
         let updated = try LedgerSnapshot(invoices: invoices, receipts: receipts ?? snapshot.receipts,
-                                         payouts: snapshot.payouts, expenses: snapshot.expenses,
+                                         payouts: snapshot.payouts, expenses: expenses ?? snapshot.expenses,
                                          retainers: snapshot.retainers, companies: companies, projects: projects)
         try store.save(updated)
         snapshot = updated

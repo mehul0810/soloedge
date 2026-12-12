@@ -71,6 +71,16 @@ private struct WorkspaceView: View {
                         invoiceList(snapshot)
                     }
                     hiddenLegacyNotice(snapshot)
+
+                    CashActivitySection(snapshot: snapshot) { amount, currency, date, memo in
+                        do {
+                            try model?.recordExpense(amount: amount, currency: currency, date: date, memo: memo)
+                            return true
+                        } catch {
+                            present(error)
+                            return false
+                        }
+                    }
                 }
                 .formStyle(.grouped)
             } else if let failure {
