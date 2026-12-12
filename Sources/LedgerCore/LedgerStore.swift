@@ -10,6 +10,9 @@ public enum LedgerStorageError: Error, Equatable {
     case destinationExists
     case backupTooLarge
     case privatePermissionsUnavailable
+    case staleWorkspace
+    case writerBusy
+    case unsafeWriterDirectory
 }
 
 /// Validated records, independent of the file used to store them.
@@ -77,9 +80,14 @@ public struct LedgerSnapshot: Sendable {
     }
 }
 
-/// A local, single-writer snapshot file in an app-owned directory.
-/// Callers serialize logical read/modify/write operations.
-/// A successful save atomically replaces the previous file; this is not a transaction or sync engine.
+/// An opaque baseline for an exact snapshot read, including legacy bytes.
+public struct LedgerRevision: Sendable {
+    fileprivate let fileURL: URL
+    fileprivate let bytes: Data?
+}
+
+/// A local snapshot file. Cooperating writers serialize at the directory and
+/// compare exact starting bytes before an atomic replacement. Readers need no lock.
 public struct LedgerFileStore: Sendable {
     public static let backupLimitBytes = 32 * 1024 * 1024
     private static let baseVersion = 1
@@ -95,23 +103,59 @@ public struct LedgerFileStore: Sendable {
         try Self.decode(Data(contentsOf: fileURL)).records
     }
 
-    public func loadOrCreateEmpty() throws -> LedgerSnapshot {
-        do {
-            return try load()
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return try LedgerSnapshot()
+    public func loadOrCreateEmpty() throws -> LedgerSnapshot { try readForUpdate().snapshot }
+
+    public func readForUpdate() throws -> (snapshot: LedgerSnapshot, revision: LedgerRevision) {
+        let bytes = try readCurrentBytes()
+        let snapshot = try bytes.map { try Self.decode($0).records } ?? LedgerSnapshot()
+        return (snapshot, LedgerRevision(fileURL: fileURL.standardizedFileURL, bytes: bytes))
+    }
+
+    /// Without a baseline, save is create-only. Replacements require the exact
+    /// version read by the caller, not a fresh read at the time of writing.
+    @discardableResult
+    public func save(_ snapshot: LedgerSnapshot, replacing revision: LedgerRevision? = nil) throws -> LedgerRevision {
+        let data = try Self.encode(snapshot)
+        return try withExclusiveWriter {
+            let current = try readCurrentBytes()
+            // Preserve the original error for corrupt or unsupported documents.
+            if let current { _ = try Self.decode(current) }
+            guard revision.map({ $0.fileURL == fileURL.standardizedFileURL }) ?? true,
+                  current == revision?.bytes else {
+                throw LedgerStorageError.staleWorkspace
+            }
+            try writeAtomically(data, onlyIfNew: current == nil)
+            return LedgerRevision(fileURL: fileURL.standardizedFileURL, bytes: data)
         }
     }
 
-    public func save(_ snapshot: LedgerSnapshot) throws {
-        let data = try Self.encode(snapshot)
-        // Preserve an existing corrupt or newer-version file instead of destroying evidence.
+    private func readCurrentBytes() throws -> Data? {
         do {
-            _ = try load()
+            return try Data(contentsOf: fileURL)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            // First save.
+            return nil
         }
-        try writeAtomically(data)
+    }
+
+    private func withExclusiveWriter<Result>(_ operation: () throws -> Result) throws -> Result {
+        // Lock the stable directory inode, not the file inode renamed during save.
+        // No lock file is created, and closing the descriptor (even on crash) releases the lock.
+        let directory = fileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        let descriptor = directory.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return Darwin.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        }
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = Darwin.close(descriptor) }
+        var attributes = stat()
+        guard fstat(descriptor, &attributes) == 0, attributes.st_uid == geteuid(),
+              attributes.st_mode & 0o022 == 0 else { throw LedgerStorageError.unsafeWriterDirectory }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
+            if code == EWOULDBLOCK { throw LedgerStorageError.writerBusy }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        return try operation()
     }
 
     private func writeAtomically(_ data: Data, onlyIfNew: Bool = false) throws {
@@ -170,12 +214,18 @@ public struct LedgerFileStore: Sendable {
     }
 
     /// A backup can initialize a new ledger, never replace an existing file.
-    public func restore(from data: Data) throws {
+    @discardableResult
+    public func restore(from data: Data) throws -> LedgerRevision {
         try restore(Self.previewBackup(data))
     }
 
-    public func restore(_ preview: LedgerBackupPreview) throws {
-        try writeAtomically(Self.encode(preview.records), onlyIfNew: true)
+    @discardableResult
+    public func restore(_ preview: LedgerBackupPreview) throws -> LedgerRevision {
+        let bytes = try Self.encode(preview.records)
+        return try withExclusiveWriter {
+            try writeAtomically(bytes, onlyIfNew: true)
+            return LedgerRevision(fileURL: fileURL.standardizedFileURL, bytes: bytes)
+        }
     }
 
     public var hasSavedLedger: Bool { FileManager.default.fileExists(atPath: fileURL.path) }

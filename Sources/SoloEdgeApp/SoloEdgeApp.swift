@@ -271,6 +271,10 @@ private struct WorkspaceView: View {
         case InvoiceLineError.emptyDescription: "Enter a description for each line."
         case InvoiceLineError.currencyMismatch: "All lines must use the invoice currency."
         case InvoiceLineError.inexactTotal: "These amounts cannot be added exactly. Review the line amounts."
+        case LedgerStorageError.staleWorkspace:
+            "Another session changed the ledger. Quit and reopen SoloEdge before making this change again."
+        case LedgerStorageError.writerBusy:
+            "Another session is saving the ledger. Wait briefly, then try again."
         case LedgerError.invalidDates: "The due date cannot be before the invoice date."
         case ReconciliationError.invalidReference: "Enter a platform, account, and unique transaction reference."
         case ReconciliationError.invalidFee: "The fee cannot exceed the gross receipt."

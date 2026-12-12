@@ -111,7 +111,7 @@ import LedgerCore
                                             receivedAt: date)
             try store.save(LedgerSnapshot(invoices: snapshot.invoices, receipts: snapshot.receipts + [pending],
                                           expenses: snapshot.expenses, companies: snapshot.companies,
-                                          projects: snapshot.projects))
+                                          projects: snapshot.projects), replacing: store.readForUpdate().revision)
             data = try store.exportData()
 
             let reopened = try InvoiceWorkspace(store: store).snapshot

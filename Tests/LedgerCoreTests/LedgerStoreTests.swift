@@ -166,6 +166,26 @@ import LedgerCore
         }
     }
 
+    @Test func staleWorkspaceCannotReplaceAnotherWorkspacesExpense() throws {
+        try withDirectory { dir in
+            let store = try LedgerFileStore(fileURL: dir.appendingPathComponent("fixture.soloedge.json"))
+            try store.save(LedgerSnapshot())
+            var a = try InvoiceWorkspace(store: store)
+            var b = try InvoiceWorkspace(store: store)
+            try a.recordExpense(amount: "10", currency: "INR", date: .now)
+            let committed = try Data(contentsOf: store.fileURL)
+            #expect(throws: LedgerStorageError.staleWorkspace) {
+                try b.recordExpense(amount: "20", currency: "INR", date: .now)
+            }
+            #expect(b.snapshot.expenses.isEmpty)
+            #expect(try Data(contentsOf: store.fileURL) == committed)
+            #expect(throws: LedgerStorageError.staleWorkspace) { try store.save(LedgerSnapshot()) }
+            var reopened = try InvoiceWorkspace(store: store)
+            try reopened.recordExpense(amount: "20", currency: "INR", date: .now)
+            #expect(try store.load().expenses.map { $0.money.decimalText } == ["10", "20"])
+        }
+    }
+
     @Test func saveRefusesToOverwriteExistingUnreadableFormat() throws {
         try withDirectory { dir in
             let file = dir.appendingPathComponent("ledger.json")

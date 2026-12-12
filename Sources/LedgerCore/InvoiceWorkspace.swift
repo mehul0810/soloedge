@@ -58,10 +58,13 @@ public struct ClientProject: Codable, Identifiable, Sendable {
 public struct InvoiceWorkspace {
     public private(set) var snapshot: LedgerSnapshot
     private let store: LedgerFileStore
+    private var revision: LedgerRevision
 
     public init(store: LedgerFileStore) throws {
         self.store = store
-        self.snapshot = try store.loadOrCreateEmpty()
+        let read = try store.readForUpdate()
+        self.snapshot = read.snapshot
+        self.revision = read.revision
     }
 
     @discardableResult
@@ -223,7 +226,7 @@ public struct InvoiceWorkspace {
 
     public mutating func restoreBackup(_ preview: LedgerBackupPreview) throws {
         guard canRestoreBackup else { throw LedgerStorageError.destinationExists }
-        try store.restore(preview)
+        revision = try store.restore(preview)
         snapshot = preview.records
     }
 
@@ -233,7 +236,7 @@ public struct InvoiceWorkspace {
         let updated = try LedgerSnapshot(invoices: invoices, receipts: receipts ?? snapshot.receipts,
                                          payouts: payouts ?? snapshot.payouts, expenses: expenses ?? snapshot.expenses,
                                          retainers: retainers ?? snapshot.retainers, companies: companies, projects: projects)
-        try store.save(updated)
+        revision = try store.save(updated, replacing: revision)
         snapshot = updated
     }
 }

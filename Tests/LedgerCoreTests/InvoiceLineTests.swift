@@ -83,13 +83,14 @@ import Testing
     let old = try LedgerFileStore(fileURL: directory.appendingPathComponent("interim.soloedge.json"))
     try interimData.write(to: old.fileURL)
     #expect(try LedgerFileStore.previewBackup(interimData).version == 1)
-    let loaded = try old.load()
+    let read = try old.readForUpdate()
+    let loaded = read.snapshot
     #expect(loaded.invoices[1].lines == [analysis, build] && loaded.receipts == [receipt])
     #expect(try Data(contentsOf: old.fileURL) == interimData)
     let protectedCopy = directory.appendingPathComponent("protected.soloedge.json")
     try old.saveBackup(to: protectedCopy)
     #expect(try LedgerFileStore.previewBackup(Data(contentsOf: protectedCopy)).version == 2)
     #expect(try Data(contentsOf: old.fileURL) == interimData)
-    try old.save(loaded)
+    try old.save(loaded, replacing: read.revision)
     #expect(try Data(contentsOf: old.fileURL) == ledger)
 }

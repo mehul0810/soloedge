@@ -186,5 +186,22 @@ replacement is atomic on the local filesystem, not a guarantee against power
 loss. Validation is not proof of who created a backup and cannot detect
 all intentional changes. The primary file and backup format are not encrypted.
 Use an app-owned directory and protect backups separately. A private backup
-contains client and financial records; do not use it as an AI summary. This is a single-writer file: the
-app must serialize operations; there is no sync or multi-process editing.
+contains client and financial records; do not use it as an AI summary. This is
+a local snapshot, not a sync engine.
+
+### Concurrent sessions
+
+Current builds lock the containing directory briefly while saving and compare
+the file against the exact revision the workspace opened. If another session
+has saved meanwhile, SoloEdge refuses the stale write. Reopen the app to pick
+up those records. If a write is in progress, wait and try again. Reading and
+exporting backups do not take the write lock. The destination directory must
+be owned by your account and not writable by group or other users. Code using
+`LedgerFileStore` must pass the revision from `readForUpdate()` to replace a
+ledger. A save without a revision can only create a new one.
+
+A crash releases the lock without leaving a lock file. This only coordinates
+current SoloEdge writers using the same local directory. Do not use a build
+older than this guard, a cloud-sync folder, or another editor on the same
+live ledger. The reproducible synthetic race test is
+`bash Verification/verify-writer-concurrency.sh`.

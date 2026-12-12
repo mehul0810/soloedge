@@ -95,6 +95,8 @@ struct PaymentImportSection: View {
         case PaymentCSVError.invalidHeader: "The header must be: \(PaymentCSV.header)"
         case PaymentCSVError.invalidCSV: "Check CSV quotes. Fields containing line breaks are not supported."
         case PaymentCSVError.stalePreview: "Payments changed after preview. Open the CSV again."
+        case LedgerStorageError.staleWorkspace: "Another session changed the ledger. Reopen SoloEdge and preview the CSV again."
+        case LedgerStorageError.writerBusy: "Another session is saving. Wait briefly and preview the CSV again."
         default: "The CSV could not be saved. No imported rows were written."
         }
     }
