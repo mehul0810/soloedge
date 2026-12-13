@@ -60,7 +60,10 @@ at a time.
    INR 24,638.00. In Annual, check April 2027–March 2028 versus January–December
    2027. USD closing MRR stays 100 per month, not the annual USD 1,200 retainer
    total; one-off invoices and deposits don't increase it. Never combine INR
-   and USD totals.
+   and USD totals. The app displays one selected period at a time; there is
+   no automatic growth result. The automated two-year fixture uses completed
+   April–March periods with USD closing MRR of 100 then 125 and unchanged INR
+   closing MRR of 5,000. Compare within each currency, not across currencies.
 6. **PDF save and cancel.** Open Export PDF Preview on the itemized draft.
    Cancel once and verify no preview file appears. Then save to the temporary
    folder and open the PDF: it should say **Draft — Not Issued**, show the
@@ -82,6 +85,17 @@ at a time.
    empty-workspace command with the same path. The invoice, payout, report
    and retainer should still be present. Do not move or overwrite your normal
    ledger to test restoration.
+9. **Failed-open recovery (packaged release gate).** In a separate disposable
+   workspace, use a synthetic ledger with an unsupported format and keep its
+   starting bytes for comparison. Confirm the app refuses to open it and
+   leaves it unchanged. Use a known-good synthetic backup and a distinct,
+   empty test workspace; confirm the restored invoice, payout and retainer
+   reopen with matching records. Confirm the original and backup are unchanged.
+   The storage tests exercise this sequence, but the current app's failed-open
+   screen exposes no restore action. The disposable demo launch flag from step
+   8 is a developer QA route, not proof of packaged recovery. Verify a
+   supported recovery route in the actual distributable before recommending
+   it for real ledgers.
 
 Record the tested SHA, macOS version, steps passed, and any failure. A native
 compile or command-line smoke does not prove file dialogs, focus, VoiceOver,

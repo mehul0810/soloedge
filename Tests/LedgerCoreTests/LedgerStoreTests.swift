@@ -166,6 +166,41 @@ import LedgerCore
         }
     }
 
+    @Test func failedOpenLeavesOriginalIntactWhenRecoveringToSeparateWorkspace() throws {
+        try withDirectory { dir in
+            let primary = try LedgerFileStore(fileURL: dir.appendingPathComponent("primary.json"))
+            let synthetic = try records()
+            try primary.save(synthetic)
+            let backup = dir.appendingPathComponent("backup.json")
+            try primary.saveBackup(to: backup)
+            let backupBytes = try Data(contentsOf: backup)
+            let unreadable = Data(#"{"version":3}"#.utf8)
+            try unreadable.write(to: primary.fileURL)
+
+            #expect(throws: LedgerStorageError.unsupportedVersion(3)) {
+                _ = try InvoiceWorkspace(store: primary)
+            }
+            let preview = try LedgerFileStore.previewBackup(backupBytes)
+            #expect(throws: LedgerStorageError.destinationExists) { try primary.restore(preview) }
+
+            let recoveryDir = dir.appendingPathComponent("recovered", isDirectory: true)
+            try FileManager.default.createDirectory(at: recoveryDir, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            let newFile = recoveryDir.appendingPathComponent(primary.fileURL.lastPathComponent)
+            let destination = try LedgerFileStore(fileURL: newFile)
+            var workspace = try InvoiceWorkspace(store: destination)
+            try workspace.restoreBackup(preview)
+
+            let reopened = try InvoiceWorkspace(store: LedgerFileStore(fileURL: newFile))
+            #expect(reopened.snapshot.invoices.map(\.id) == synthetic.invoices.map(\.id))
+            #expect(reopened.snapshot.payouts.map(\.reference) == synthetic.payouts.map(\.reference))
+            #expect(reopened.snapshot.retainers.map(\.id) == synthetic.retainers.map(\.id))
+            #expect(try destination.exportData() == backupBytes)
+            #expect(try Data(contentsOf: primary.fileURL) == unreadable)
+            #expect(try Data(contentsOf: backup) == backupBytes)
+        }
+    }
+
     @Test func staleWorkspaceCannotReplaceAnotherWorkspacesExpense() throws {
         try withDirectory { dir in
             let store = try LedgerFileStore(fileURL: dir.appendingPathComponent("fixture.soloedge.json"))

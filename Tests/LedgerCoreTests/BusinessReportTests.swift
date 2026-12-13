@@ -72,3 +72,27 @@ import Testing
     #expect(calendarReport.invoiceTotals["INR"]?.invoiced == 130)
     #expect(calendarReport.closingMRR == ["CAD": 20])
 }
+
+@Test func twoCompletedFiscalYearsReportSeparateClosingRunRates() throws {
+    let zone = try #require(TimeZone(identifier: "Asia/Kolkata"))
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = zone
+    func day(_ year: Int, _ month: Int, _ day: Int) throws -> Date {
+        try #require(calendar.date(from: DateComponents(year: year, month: month, day: day)))
+    }
+
+    let firstStart = try day(2026, 4, 1)
+    let renewal = try day(2027, 4, 1)
+    let retainers = try [
+        Retainer(id: UUID(), amountPerTerm: Money(100, "USD"), monthsPerTerm: 1,
+                 startsAt: firstStart, endsAt: renewal),
+        Retainer(id: UUID(), amountPerTerm: Money(125, "USD"), monthsPerTerm: 1, startsAt: renewal),
+        Retainer(id: UUID(), amountPerTerm: Money(5000, "INR"), monthsPerTerm: 1, startsAt: firstStart),
+    ]
+    let ledger = try ReconciledLedger(invoices: [], receipts: [], payouts: [], expenses: [], retainers: retainers)
+    let prior = try ReportPeriod.year.interval(containing: day(2027, 3, 31), in: zone)
+    let current = try ReportPeriod.year.interval(containing: day(2028, 3, 31), in: zone)
+    #expect(prior.end == renewal && current.start == renewal)
+    #expect(try ledger.report(prior).closingMRR == ["USD": 100, "INR": 5000])
+    #expect(try ledger.report(current).closingMRR == ["USD": 125, "INR": 5000])
+}
