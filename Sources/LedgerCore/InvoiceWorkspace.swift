@@ -108,14 +108,17 @@ public struct InvoiceWorkspace {
         return invoice
     }
 
-    /// Changes the saved draft into a billed invoice without assigning a public
-    /// number or sending a document. Its dates, amount and identity stay fixed.
+    /// Legacy reporting drafts retain their unnumbered behavior. A billing draft
+    /// uses the next invoice number. The interactive editor calls issue explicitly.
     @discardableResult
     public mutating func markIssued(invoiceID: UUID) throws -> Invoice {
         guard let index = snapshot.invoices.firstIndex(where: { $0.id == invoiceID }) else {
             throw InvoiceWorkspaceError.invoiceNotFound
         }
         let draft = snapshot.invoices[index]
+        if draft.details != nil {
+            return try issue(invoiceID: invoiceID, number: snapshot.nextInvoiceNumber)
+        }
         guard draft.isDraft else { throw InvoiceWorkspaceError.invoiceAlreadyIssued }
         let invoice = try Invoice(id: draft.id, companyID: draft.companyID, projectID: draft.projectID,
                                   total: draft.total, issued: draft.issued, due: draft.due, lines: draft.lines)
@@ -129,12 +132,19 @@ public struct InvoiceWorkspace {
     /// contacted. The reference is generated locally; no fees or FX are inferred.
     @discardableResult
     public mutating func recordBankPayment(invoiceID: UUID, amount: String, receivedAt: Date) throws -> ClientReceipt {
+        try recordBankPayment(invoiceID: invoiceID, amount: amount, receivedAt: receivedAt, reference: "")
+    }
+
+    @discardableResult
+    public mutating func recordBankPayment(invoiceID: UUID, amount: String, receivedAt: Date,
+                                           reference: String) throws -> ClientReceipt {
+        let bankID = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let invoice = snapshot.invoices.first(where: { $0.id == invoiceID }) else {
             throw InvoiceWorkspaceError.invoiceNotFound
         }
         guard !invoice.isDraft else { throw InvoiceWorkspaceError.invoiceNotIssued }
         let source = try PaymentSource(platform: "Manual bank payment", account: "Local entry", kind: .directBank)
-        let receipt = try ClientReceipt(reference: TransactionReference(source: source, externalID: UUID().uuidString),
+        let receipt = try ClientReceipt(reference: TransactionReference(source: source, externalID: bankID.isEmpty ? UUID().uuidString : bankID),
                                         invoiceID: invoice.id, gross: Money(exactText: amount, currency: invoice.total.currency),
                                         receivedAt: receivedAt)
         // Snapshot validation applies the existing issued-date and overpayment checks.
@@ -183,12 +193,8 @@ public struct InvoiceWorkspace {
     @discardableResult
     public mutating func recordExpense(amount: String, currency: String, date: Date,
                                       memo: String = "") throws -> Expense {
-        let description = memo.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expense = try Expense(money: Money(exactText: amount, currency: currency), date: date,
-                                  memo: description.isEmpty ? nil : description)
-        try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
-                 expenses: snapshot.expenses + [expense])
-        return expense
+        try recordExpense(amount: amount, currency: currency, date: date, memo: memo,
+                          category: nil, cadence: nil, receipt: nil)
     }
 
     /// Records a run-rate input only. It does not create an invoice, a receipt,
@@ -211,6 +217,15 @@ public struct InvoiceWorkspace {
     /// manual payment changed the ledger in the meantime, preview it again.
     @discardableResult
     public mutating func commitPaymentImport(_ preview: PaymentImportPreview) throws -> Int {
+        try commitPaymentImport(preview, confirmingPossibleDuplicates: false)
+    }
+
+    @discardableResult
+    public mutating func commitPaymentImport(_ preview: PaymentImportPreview,
+                                             confirmingPossibleDuplicates: Bool) throws -> Int {
+        guard preview.possibleDuplicates.isEmpty || confirmingPossibleDuplicates else {
+            throw PaymentCSVError.invalidRows
+        }
         guard !preview.hasErrors else { throw PaymentCSVError.invalidRows }
         guard preview.originalReceipts == snapshot.receipts else { throw PaymentCSVError.stalePreview }
         let additions = preview.additions
@@ -218,6 +233,12 @@ public struct InvoiceWorkspace {
         try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
                  receipts: snapshot.receipts + additions)
         return additions.count
+    }
+
+    /// Check the current file before exporting a final copy from a long-lived window.
+    public func requireActiveInvoice(_ invoice: Invoice) throws {
+        guard !invoice.isDraft, invoice.number != nil,
+              try store.load().invoices.contains(invoice) else { throw LedgerStorageError.staleWorkspace }
     }
 
     public var canRestoreBackup: Bool { snapshot.isEmpty && !store.hasSavedLedger }
@@ -230,12 +251,15 @@ public struct InvoiceWorkspace {
         snapshot = preview.records
     }
 
-    private mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
+    mutating func save(companies: [ClientCompany], projects: [ClientProject], invoices: [Invoice],
                                receipts: [ClientReceipt]? = nil, expenses: [Expense]? = nil,
-                               retainers: [Retainer]? = nil, payouts: [BankPayout]? = nil) throws {
+                               retainers: [Retainer]? = nil, payouts: [BankPayout]? = nil,
+                               corrections: [Correction]? = nil, attachment: ExpenseReceipt? = nil) throws {
         let updated = try LedgerSnapshot(invoices: invoices, receipts: receipts ?? snapshot.receipts,
                                          payouts: payouts ?? snapshot.payouts, expenses: expenses ?? snapshot.expenses,
-                                         retainers: retainers ?? snapshot.retainers, companies: companies, projects: projects)
+                                         retainers: retainers ?? snapshot.retainers, companies: companies, projects: projects,
+                                         corrections: corrections ?? snapshot.corrections,
+                                         expenseReceipts: snapshot.expenseReceipts + (attachment.map { [$0] } ?? []))
         revision = try store.save(updated, replacing: revision)
         snapshot = updated
     }

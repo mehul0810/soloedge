@@ -4,12 +4,36 @@ public enum LedgerError: Error, Equatable {
     case invalidCurrency, invalidMoney, invalidDates, duplicateInvoice, invalidPayment
 }
 
+// Decimal operators discard calculation errors, including a lost cent when
+// exponents differ widely. Never authorize a payment or publish a rounded sum.
+extension Decimal {
+    func addingExactly(_ other: Decimal) throws -> Decimal {
+        var lhs = self, rhs = other, result = Decimal.zero
+        // Even .noError can hide truncation when the mantissa needs another
+        // digit. Verify both operands survive the round trip in either order.
+        guard NSDecimalAdd(&result, &lhs, &rhs, .plain) == .noError, !result.isNaN,
+              result - self == other, result - other == self else {
+            throw LedgerError.invalidMoney
+        }
+        return result
+    }
+
+    func subtractingExactly(_ other: Decimal) throws -> Decimal {
+        try addingExactly(-other)
+    }
+
+    mutating func accumulate(_ amount: Decimal) throws {
+        self = try addingExactly(amount)
+    }
+}
+
 public struct Money: Equatable, Sendable, Codable {
+    private static let currencyCodes = Set(Locale.Currency.isoCurrencies.map(\.identifier))
     public let amount: Decimal
     public let currency: String
 
     public init(_ amount: Decimal, _ currency: String) throws {
-        guard Locale.Currency.isoCurrencies.contains(where: { $0.identifier == currency })
+        guard Self.currencyCodes.contains(currency)
         else { throw LedgerError.invalidCurrency }
         guard !amount.isNaN && amount > 0 else { throw LedgerError.invalidMoney }
         self.amount = amount
@@ -17,7 +41,7 @@ public struct Money: Equatable, Sendable, Codable {
     }
 }
 
-public struct Invoice: Sendable, Codable {
+public struct Invoice: Sendable, Codable, Equatable {
     public let id: UUID
     public let companyID: UUID
     public let projectID: UUID
@@ -25,11 +49,27 @@ public struct Invoice: Sendable, Codable {
     public let issued: Date
     public let due: Date
     public let isDraft: Bool
+    public let details: InvoiceDetails?
+    public let number: String?
+    public let issuanceZone: String?
     private let storedLines: [InvoiceLine]?
     public var lines: [InvoiceLine] { storedLines ?? [] }
 
     public init(id: UUID, companyID: UUID, projectID: UUID, total: Money,
-                issued: Date, due: Date, isDraft: Bool = false, lines: [InvoiceLine] = []) throws {
+                issued: Date, due: Date, isDraft: Bool = false, lines: [InvoiceLine] = [],
+                details: InvoiceDetails? = nil, number: String? = nil, issuanceZone: String? = nil) throws {
+        if let issuanceZone {
+            guard number != nil, TimeZone(identifier: issuanceZone) != nil else { throw LedgerError.invalidDates }
+        }
+        self.issuanceZone = issuanceZone
+        if let number {
+            guard !isDraft, InvoiceDetails.validNumber(number) else { throw BillingError.invalidNumber }
+            guard details?.isComplete == true else { throw BillingError.incompleteInvoice }
+        } else if !isDraft && details != nil {
+            throw BillingError.invalidNumber
+        }
+        self.details = details
+        self.number = number
         guard due >= issued else { throw LedgerError.invalidDates }
         if !lines.isEmpty {
             let lineTotal = try InvoiceLine.total(for: lines)
@@ -51,12 +91,20 @@ public struct Payment: Sendable {
     }
 }
 
-public struct Expense: Sendable, Codable {
+public struct Expense: Sendable, Codable, Equatable {
     public let id: UUID
     public let money: Money
     public let date: Date
     public let memo: String?
-    public init(id: UUID = UUID(), money: Money, date: Date, memo: String? = nil) {
+    public let category: ExpenseCategory?
+    public let schedule: ExpenseSchedule?
+    public let receiptID: UUID?
+
+    public init(id: UUID = UUID(), money: Money, date: Date, memo: String? = nil,
+                category: ExpenseCategory? = nil, schedule: ExpenseSchedule? = nil, receiptID: UUID? = nil) {
+        self.category = category
+        self.schedule = schedule
+        self.receiptID = receiptID
         (self.id, self.money, self.date, self.memo) = (id, money, date, memo)
     }
 }
@@ -71,7 +119,7 @@ public struct Totals: Equatable, Sendable {
 }
 
 public struct Ledger: Sendable {
-    private let invoices: [UUID: Invoice]
+    private let invoices: [Invoice]
     private let payments: [UUID: [Payment]]
     private let expenses: [Expense]
 
@@ -87,11 +135,13 @@ public struct Ledger: Sendable {
             guard let invoice = index[id], !invoice.isDraft,
                   group.allSatisfy({
                       $0.money.currency == invoice.total.currency && $0.date >= invoice.issued
-                  }),
-                  group.reduce(Decimal.zero, { $0 + $1.money.amount }) <= invoice.total.amount
+                  })
             else { throw LedgerError.invalidPayment }
+            let paid = try group.reduce(Decimal.zero) { try $0.addingExactly($1.money.amount) }
+            guard paid <= invoice.total.amount else { throw LedgerError.invalidPayment }
+            _ = try invoice.total.amount.subtractingExactly(paid)
         }
-        (self.invoices, self.payments, self.expenses) = (index, groups, expenses)
+        (self.invoices, self.payments, self.expenses) = (invoices, groups, expenses)
     }
 
     /// Flows cover a half-open period; balances are measured at the end of that period.
@@ -99,28 +149,31 @@ public struct Ledger: Sendable {
     public func report(from start: Date, to exclusiveEnd: Date) throws -> [String: Totals] {
         guard start < exclusiveEnd else { throw LedgerError.invalidDates }
         var rows: [String: Totals] = [:]
-        for invoice in invoices.values where !invoice.isDraft && invoice.issued < exclusiveEnd {
+        for invoice in invoices where !invoice.isDraft && invoice.issued < exclusiveEnd {
             let currency = invoice.total.currency
             var row = rows[currency, default: Totals()]
-            if invoice.issued >= start { row.invoiced += invoice.total.amount }
+            if invoice.issued >= start { try row.invoiced.accumulate(invoice.total.amount) }
             var paidBeforeEnd: Decimal = 0
             for payment in payments[invoice.id, default: []] where payment.date < exclusiveEnd {
-                paidBeforeEnd += payment.money.amount
-                if payment.date >= start { row.received += payment.money.amount }
+                try paidBeforeEnd.accumulate(payment.money.amount)
+                if payment.date >= start { try row.received.accumulate(payment.money.amount) }
             }
-            let balance = invoice.total.amount - paidBeforeEnd
-            row.outstanding += balance
-            if invoice.due < exclusiveEnd { row.overdue += balance }
+            let balance = try invoice.total.amount.subtractingExactly(paidBeforeEnd)
+            try row.outstanding.accumulate(balance)
+            if invoice.due < exclusiveEnd { try row.overdue.accumulate(balance) }
             rows[currency] = row
         }
         for expense in expenses where expense.date >= start && expense.date < exclusiveEnd {
-            rows[expense.money.currency, default: Totals()].spent += expense.money.amount
+            try rows[expense.money.currency, default: Totals()].spent.accumulate(expense.money.amount)
+        }
+        for row in rows.values {
+            _ = try row.received.subtractingExactly(row.spent)
         }
         return rows
     }
 
     public func invoices(companyID: UUID, projectID: UUID) -> [Invoice] {
-        invoices.values.filter { $0.companyID == companyID && $0.projectID == projectID }
+        invoices.filter { $0.companyID == companyID && $0.projectID == projectID }
             .sorted { ($0.issued, $0.id.uuidString) < ($1.issued, $1.id.uuidString) }
     }
 }

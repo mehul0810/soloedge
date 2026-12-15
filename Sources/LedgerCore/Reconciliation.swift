@@ -43,6 +43,7 @@ public struct ClientReceipt: Equatable, Sendable, Codable {
         if let fee {
             guard fee.currency == gross.currency, fee.amount <= gross.amount
             else { throw ReconciliationError.invalidFee }
+            _ = try gross.amount.subtractingExactly(fee.amount)
         }
         (self.reference, self.invoiceID, self.gross, self.fee, self.receivedAt)
             = (reference, invoiceID, gross, fee, receivedAt)
@@ -62,7 +63,7 @@ public struct BankPayout: Equatable, Sendable, Codable {
     }
 }
 
-public struct Retainer: Sendable, Codable {
+public struct Retainer: Sendable, Codable, Equatable {
     public let id: UUID
     public let projectID: UUID?
     public let amountPerTerm: Money
@@ -98,9 +99,8 @@ public enum ReportPeriod: Hashable, Sendable {
         case .quarter: (shift, length) = (fiscalOffset % 3, 3)
         case .year: (shift, length) = (fiscalOffset, 12)
         }
-        guard let start = calendar.date(byAdding: .month, value: -shift, to: month),
-              let end = calendar.date(byAdding: .month, value: length, to: start)
-        else { throw LedgerError.invalidDates }
+        let start = try AccountingCalendar.monthStart(-shift, from: month, in: calendar)
+        let end = try AccountingCalendar.monthStart(length, from: start, in: calendar)
         return DateInterval(start: start, end: end)
     }
 }
@@ -138,16 +138,16 @@ public struct BusinessReport: Sendable {
 /// An immutable calculation slice. Inputs use synthetic/manual transaction references, not provider APIs.
 public struct ReconciledLedger: Sendable {
     private let ledger: Ledger
-    private let receipts: [TransactionReference: ClientReceipt]
-    private let payouts: [TransactionReference: BankPayout]
+    private let receipts: [ClientReceipt]
+    private let payouts: [BankPayout]
     private let settlementDates: [TransactionReference: Date]
     private let retainers: [Retainer]
 
     public init(invoices: [Invoice], receipts: [ClientReceipt], payouts: [BankPayout],
                 expenses: [Expense] = [], retainers: [Retainer] = []) throws {
-        let receiptIndex = try Self.indexing(receipts, by: \.reference)
-        let payoutIndex = try Self.indexing(payouts, by: \.reference)
-        let ledger = try Ledger(invoices: invoices, payments: receiptIndex.values.map {
+        let (orderedReceipts, receiptIndex) = try Self.indexing(receipts, by: \.reference)
+        let (orderedPayouts, _) = try Self.indexing(payouts, by: \.reference)
+        let ledger = try Ledger(invoices: invoices, payments: orderedReceipts.map {
             Payment(invoiceID: $0.invoiceID, money: $0.gross, date: $0.receivedAt)
         }, expenses: expenses)
         guard Set(retainers.map(\.id)).count == retainers.count else {
@@ -155,33 +155,45 @@ public struct ReconciledLedger: Sendable {
         }
 
         var settlementDates: [TransactionReference: Date] = [:]
-        for payout in payoutIndex.values {
-            guard payout.reference.source.kind == .intermediary, !payout.receiptReferences.isEmpty
-            else { throw ReconciliationError.invalidPayout }
-            var sourceCurrencies: Set<String> = []
-            var net = Decimal.zero
+        for payout in orderedPayouts {
+            try Self.validate(payout, against: receiptIndex)
             for reference in payout.receiptReferences {
-                guard let receipt = receiptIndex[reference], reference.source == payout.reference.source,
-                      receipt.receivedAt <= payout.depositedAt
-                else { throw ReconciliationError.invalidPayout }
                 guard settlementDates.updateValue(payout.depositedAt, forKey: reference) == nil
                 else { throw ReconciliationError.alreadySettled }
-                sourceCurrencies.insert(receipt.gross.currency)
-                net += receipt.net
             }
-            guard sourceCurrencies.count == 1, net > 0,
-                  !sourceCurrencies.contains(payout.bankAmount.currency) || net == payout.bankAmount.amount
-            else { throw ReconciliationError.invalidPayout }
         }
         (self.ledger, self.receipts, self.payouts, self.settlementDates, self.retainers)
-            = (ledger, receiptIndex, payoutIndex, settlementDates, retainers)
+            = (ledger, orderedReceipts, orderedPayouts, settlementDates, retainers)
     }
 
-    /// Recorded processor receipts that are not attached to a saved bank payout.
+    static func validate(_ payout: BankPayout, against receiptIndex: [TransactionReference: ClientReceipt]) throws {
+        guard payout.reference.source.kind == .intermediary, !payout.receiptReferences.isEmpty
+        else { throw ReconciliationError.invalidPayout }
+        var sourceCurrencies: Set<String> = []
+        var net = Decimal.zero
+        // Checked addition can fail on intermediate sums. Sets have no
+        // insertion order, so always validate in a stable reference order.
+        let references = payout.receiptReferences.sorted {
+            ($0.source.platform, $0.source.account, $0.source.kind.rawValue, $0.externalID) <
+                ($1.source.platform, $1.source.account, $1.source.kind.rawValue, $1.externalID)
+        }
+        for reference in references {
+            guard let receipt = receiptIndex[reference], reference.source == payout.reference.source,
+                  receipt.receivedAt <= payout.depositedAt
+            else { throw ReconciliationError.invalidPayout }
+            sourceCurrencies.insert(receipt.gross.currency)
+            try net.accumulate(receipt.net)
+        }
+        guard sourceCurrencies.count == 1, net > 0,
+              !sourceCurrencies.contains(payout.bankAmount.currency) || net == payout.bankAmount.amount
+        else { throw ReconciliationError.invalidPayout }
+    }
+
+    /// Only positive proceeds require a deposit. Fully withheld receipts still count toward gross and fees.
     /// This is a matching queue, not the pending balance for a historical period.
     public var unsettledReceipts: [ClientReceipt] {
-        receipts.values.filter {
-            $0.reference.source.kind == .intermediary && settlementDates[$0.reference] == nil
+        receipts.filter {
+            $0.reference.source.kind == .intermediary && $0.net > 0 && settlementDates[$0.reference] == nil
         }.sorted {
             let lhs = $0.reference, rhs = $1.reference
             return ($0.receivedAt, lhs.source.platform, lhs.source.account, lhs.externalID) <
@@ -194,25 +206,31 @@ public struct ReconciledLedger: Sendable {
         var fees: [String: Decimal] = [:], deposits: [String: Decimal] = [:]
         var pending: [String: Decimal] = [:], recurring: [String: Decimal] = [:]
         func inside(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
-        for receipt in receipts.values where receipt.receivedAt < interval.end {
+        for receipt in receipts where receipt.receivedAt < interval.end {
             let currency = receipt.gross.currency
             if inside(receipt.receivedAt), let fee = receipt.fee {
-                fees[currency, default: 0] += fee.amount
+                try fees[currency, default: 0].accumulate(fee.amount)
             }
             if receipt.reference.source.kind == .directBank {
-                if inside(receipt.receivedAt) { deposits[currency, default: 0] += receipt.net }
-            } else if settlementDates[receipt.reference].map({ $0 >= interval.end }) ?? true {
-                pending[currency, default: 0] += receipt.net
+                if inside(receipt.receivedAt) { try deposits[currency, default: 0].accumulate(receipt.net) }
+            } else if receipt.net > 0, settlementDates[receipt.reference].map({ $0 >= interval.end }) ?? true {
+                try pending[currency, default: 0].accumulate(receipt.net)
             }
         }
-        for payout in payouts.values where inside(payout.depositedAt) {
-            deposits[payout.bankAmount.currency, default: 0] += payout.bankAmount.amount
+        for payout in payouts where inside(payout.depositedAt) {
+            try deposits[payout.bankAmount.currency, default: 0].accumulate(payout.bankAmount.amount)
         }
         // Closing MRR is a snapshot immediately before the half-open period ends, never a sum of months.
         for retainer in retainers where retainer.startsAt < interval.end
             && (retainer.endsAt.map { $0 >= interval.end } ?? true) {
             recurring[retainer.amountPerTerm.currency, default: 0]
                 += retainer.amountPerTerm.amount / Decimal(retainer.monthsPerTerm)
+        }
+        // Monthly rates may repeat (e.g. 100 / 3). Preserve the existing decimal
+        // rate precision while rejecting overflow, unlike exact cash movements.
+        guard !recurring.values.contains(where: { $0.isNaN }) else { throw LedgerError.invalidMoney }
+        for (currency, totals) in outstanding {
+            _ = try deposits[currency, default: 0].subtractingExactly(totals.spent)
         }
         return BusinessReport(invoiceTotals: outstanding, fees: fees, bankDeposits: deposits,
                               pendingPayouts: pending, closingMRR: recurring)
@@ -221,15 +239,19 @@ public struct ReconciledLedger: Sendable {
     /// Exact duplicate input is safe to replay. Conflicting rows require correction, not silent overwrite.
     private static func indexing<Value: Equatable>(
         _ values: [Value], by key: KeyPath<Value, TransactionReference>
-    ) throws -> [TransactionReference: Value] {
+    ) throws -> ([Value], [TransactionReference: Value]) {
+        // Use input order for all sums, never the randomized dictionary order.
+        var ordered: [Value] = []
         var index: [TransactionReference: Value] = [:]
         for value in values {
             let reference = value[keyPath: key]
-            if let existing = index[reference], existing != value {
-                throw ReconciliationError.conflictingReference
+            if let existing = index[reference] {
+                guard existing == value else { throw ReconciliationError.conflictingReference }
+                continue
             }
+            ordered.append(value)
             index[reference] = value
         }
-        return index
+        return (ordered, index)
     }
 }

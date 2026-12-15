@@ -18,6 +18,21 @@ reports monthly recurring revenue (MRR). It is not a finished app.
   Report by month, quarter or year using the chosen time zone. The fiscal year
   starts in April by default; use January for calendar years.
 
+### Explore a report
+
+Select **Reports** and a month, quarter or year. **Summary** shows every
+currency. The other views let you select one currency at a time.
+
+- **Overdue aging** groups unpaid amounts by days past due at close. Expand
+  a band to see invoices. The first day counts at the end of the due date.
+- **Clients** shows amounts billed and collected during the period alongside
+  the balance still open at close. A payment can relate to an earlier invoice.
+- **Monthly cash flow** compares the twelve calendar months ending at period
+  close, including months with no activity. Check each month's deposits,
+  expenses and net against the chart. Future months show only recorded entries.
+
+The shareable summary continues to exclude client names and invoice identifiers.
+
 ## Verification
 
 With Xcode and Swift 6 on Apple Silicon, run `swift test` for the package tests.
@@ -37,12 +52,27 @@ The fixtures use fictional USD and INR transactions. No credentials, bank
 connections or customer records are needed. Compiling for macOS 15 does not
 verify runtime compatibility on that OS.
 
+For a synthetic benchmark of 1,000, 10,000 and 50,000 records, run
+
+```sh
+out=$(mktemp -d)
+xcrun swiftc -O -whole-module-optimization -target arm64-apple-macosx15.0 \
+    -swift-version 6 -warnings-as-errors Sources/LedgerCore/*.swift \
+    Verification/PerformanceSmoke.swift -o "$out/performance" && "$out/performance"
+```
+
+Each run times one pass per size, excluding fixture generation. Opening
+includes validation and reconciliation. Replacement checks the previous
+revision and writes the full snapshot. The final column measures aging,
+client totals and twelve months of flows together. The benchmark excludes
+attachments, drawing and user interaction.
+
 ## Scope
 
-The prototype includes a local snapshot store and a minimal SwiftUI workspace.
-It can export a local PDF preview of an invoice record. It does not send invoices,
-assign invoice numbers, import provider statement formats, file taxes, connect to
-banks or payment providers, or use AI services.
+The prototype includes a local snapshot store and a native SwiftUI workspace.
+It can issue numbered invoices, export PDFs and correct saved records locally.
+It does not send invoices, issue credit notes, move funds, calculate tax,
+import provider-specific formats or connect to financial or AI services.
 
 ## Review the MVP safely
 
@@ -53,18 +83,19 @@ and cannot use the regular Application Support ledger.
 ## Try the local workspace
 
 On Apple Silicon with macOS 15 or later and Swift 6, run `swift run SoloEdge`.
-Add a company, then a project and an invoice draft with an amount, currency and
-dates. Use a single total or turn on **Use line items** to enter descriptions and
+In **Clients**, add a company. In **Projects**, select that company and add a project.
+Use **New Invoice** (⌘N) to open the draft editor for the selected project. Check
+the client and project before entering an amount, currency and dates. Use a single total or turn on **Use line items** to enter descriptions and
 positive amounts in the invoice currency. The draft total is the exact decimal
-sum. Existing single-total invoices still work unchanged. Expand a saved draft and mark it issued to include it in billed totals.
+sum. Add seller details and payment terms, then expand the saved draft,
+review the invoice number and choose **Mark as Issued** to include it in billed totals.
 This does not send anything. On an issued invoice, enter a bank payment you have
 already received in that invoice's currency. Partial payments reduce outstanding
 balances without changing the billed amount. Quit and reopen SoloEdge to see
 the saved invoices and payments. Business expenses can be recorded separately with
-an amount, currency, date and optional note. The workspace shows the ten most
-recent expenses. In Business reports, choose a month, quarter or year and a date
+an amount, currency, date and optional note. **Expenses** shows recorded entries newest first. In **Reports**, choose a month, quarter or year and a date
 within it. Quarters and years can follow April–March or January–December.
-The date range uses the Mac's time zone and currencies are reported separately.
+The date range uses the accounting time zone and currencies are reported separately.
 Billed invoices, customer receipts, bank deposits and net bank cash are
 separate. Net bank cash is bank deposits minus recorded expenses, not profit.
 Closing MRR is the monthly rate of active retainers at period close, not a sum
@@ -73,15 +104,94 @@ a monthly, quarterly or annual amount and start date. An optional end date is
 the first day the retainer is inactive. Retainer entry does not issue invoices,
 record payments or contact a bank. If no retainers are recorded, MRR is unavailable.
 
-### Export a PDF preview
+### Navigate the workspace
 
-Open a saved invoice and choose **Export PDF Preview**. Choose a destination
-in the save dialog; nothing is sent or shared. Drafts are marked **Draft —
-Not Issued** on every page. Issued records are also labeled preview copies.
-The PDF includes the client company, project, invoice and due dates, exact
-currency and amount, any saved line items, and the SoloEdge record UUID. The UUID
-is not an invoice number. Seller details and payment terms are not in the data
-model yet, so use this PDF as a preview, not as the document you send a customer.
+**Overview** shows one currency at a time and six months of deposits and
+expenses. The current month runs through today. **Reports** uses the full
+selected period. Select recent activity to open its record. Use ⌘F to find a
+client, project, invoice, payment, payout, expense or project retainer. Return
+opens the first match. **Import & Backup** contains CSV preview and private
+backup tools. A platform receipt fully consumed by its fee still counts toward
+gross collections and fees, with no outstanding deposit to match.
+
+**Settings** stores the accounting time zone locally on first regular launch,
+using the Mac's current zone. Verify this before entering or importing data,
+especially if you previously used SoloEdge in another zone. Existing timestamps
+are unchanged. Changing this setting can shift displayed dates and fiscal periods.
+The zone is not embedded in backups. Select the same zone on a new Mac.
+Demo sessions use the system zone initially and never persist zone changes.
+
+If a cash calculation cannot be represented exactly, the app rejects the
+operation. Extreme values previously accepted with rounding may prevent a
+ledger from opening. Keep the original file and backups intact.
+
+### Edit, issue and export invoices
+
+Before saving a new draft or correction, use **Import & Backup → Save New
+Private Backup** if you need to return to an older build. These changes use
+at least format 3. Earlier builds cannot read an upgraded ledger.
+
+- **Edit Draft** keeps its identity. **Duplicate** starts an independent draft
+  with the same dates, amounts and billing details. Check the copied dates.
+  No payment, status or invoice number transfers. Choose a payment schedule or
+  custom due date and enter the instructions you want printed.
+- **Mark as Issued** requires seller details and payment terms. Review the
+  suggested number or enter your own. Start with a letter or digit and use up to
+  32 ASCII letters, digits, hyphens, underscores or slashes. Numbers are unique
+  across the ledger including voided invoices, ignoring case. Check your own
+  numbering sequence before confirming, especially for pre-existing invoices.
+- **Export PDF Preview** includes a status label and internal UUID.
+  **Export Final PDF** is available for issued, numbered invoices. The final
+  copy uses the time zone at issuance and omits the internal ID. Save to a new
+  filename in a private folder. Review the contents and required business
+  fields yourself before sharing. Nothing is sent automatically.
+- Legacy issued records stay unnumbered and preview-only. Editing a legacy
+  draft adds billing details without changing the underlying draft ID.
+
+### Correct a saved record
+
+Expand the record in **Payments**, **Platform Payouts**, **Expenses** or
+**Retainers** and choose **Correct or Reverse**. Adjust the fields or choose
+**Reverse entry**, enter a reason, and review the change. A correction restates
+the affected periods, including historical reports. Reversal removes the
+entry from active totals. This records a bookkeeping correction only.
+
+For a payment matched to a payout, reverse the payout first. This returns
+its positive-net receipts to matching. Correct the payment, then match again
+with a new reference. To change a payment's invoice or source, reverse it
+and enter a new record. Reversed references stay reserved, including for CSV
+imports. Reverse all attached payments before voiding an issued invoice.
+
+In **Invoices**, use **Void or Replace Invoice** to void an invoice or create a
+replacement draft in the same operation. Check the new draft before issuing it.
+Use **Discard Draft** for an unwanted draft. **Corrections** keeps each prior
+record, any replacement, the reason and when it changed. Draft edits before
+issuance are not versioned. Backups include correction history, which can
+contain billing details and notes even after a reversal. Existing exported
+documents are not changed or recalled.
+
+### Track expenses and retainer renewals
+
+In **Expenses**, filter by month or category, or search for a note, date,
+currency or amount. Totals follow the filters and stay separate by currency.
+**New Expense** records one charge. Choose monthly, quarterly or annual
+repeats to suggest the next date. **Review Next** lets you check the charge
+and attach a fresh receipt before recording it. Changing a charge date leaves
+the schedule anchored to the first date. Use **Manage** on the latest charge
+to stop repeats. Reversing it can restore the preceding reminder.
+
+Only attach a PDF, JPEG or PNG you intend to keep (4 MiB maximum per file).
+The full file and its metadata remain in the unencrypted ledger and private
+backups, including correction history after removal or reversal. Encoded
+attachments count toward the 32 MiB total. Keep your original receipts.
+The shareable summary excludes these attachments.
+
+In **Retainers**, choose a project and review **Terms and renewals**. Renew a
+fixed term at its first inactive date. For an ongoing term, choose the date
+the new rate takes effect. SoloEdge closes the old term and records its
+successor together. **End Retainer** sets the first inactive date. Use
+**Correct or Reverse Retainer** for historical errors. Review dates never
+trigger automatic charges, invoices or renewals.
 
 ### Match platform payouts
 
@@ -94,8 +204,10 @@ not connected accounts; no platform login, data import or API is used.
 In Platform payouts, select unsettled receipts from one platform account and
 currency. Enter the payout reference, deposit date, and the actual amount and
 currency received at the bank. A payout can settle multiple whole receipts.
-The app does not infer an exchange rate and does not count payouts as new
-invoice collections. Partial payouts against an individual receipt, refunds,
+Compare gross receipts, fees and expected net before **Review Payout**.
+A same-currency deposit must equal the net. For a different currency,
+the effective rate shows the bank amount divided by net proceeds. It is
+for reference only. Recording a payout leaves invoice collections unchanged. Partial payouts against an individual receipt, refunds,
 and chargebacks are not part of this workflow. The app uses
 `~/Library/Application Support/SoloEdge/ledger.soloedge.json`. For this development
 build, run only one instance at a time. There is no signed installer or Mac App
@@ -120,7 +232,7 @@ invoices are preserved but are not listed under a named project.
 Use **Preview Generic Payment CSV** to inspect rows before importing. This local
 template is not a bank or payment-provider statement format. Use UTF-8, the
 header below, and up to 1,000 records (1 MiB). Replace the example IDs with the
-**Invoice ID** shown on an issued invoice. Dates use the Mac’s time zone.
+**Invoice ID** shown on an issued invoice. Dates use the accounting time zone.
 
 ```csv
 kind,platform,account,reference,invoice_id,gross,fee,currency,received_on
@@ -133,9 +245,12 @@ currency. Leave fees blank for direct receipts or if the platform charged no
 fee. Standard CSV quotes are supported, but field values cannot span lines.
 Match existing platform records using exactly the same source kind, platform
 name, account label, and receipt reference. Exact repeats are skipped;
-conflicts and invalid rows block the entire import. Manually entered direct
-receipts have generated references; this importer does not guess if a
-differently referenced payment is the same transaction. CSV import adds
+conflicts and invalid rows block the entire import. Manual bank payments use the source
+`Manual bank payment` and account `Local entry`. Enter a bank reference or
+leave it blank to generate one locally. A different reference with the same
+invoice, accounting day and gross amount triggers a possible duplicate warning.
+Review the flagged payments before confirming. Remove any repeated payments
+from the CSV and preview again. Different dates or amounts can evade this check. CSV import adds
 invoice receipts only, not settlements or expenses.
 
 ### Share an aggregate summary with an AI tool (optional)
@@ -164,21 +279,38 @@ create a new file only. These operations require a filesystem that supports
 owner-only permissions and atomic no-replace writes. Files over 32 MiB are not
 supported by backup and restore.
 
+### Recover a separate workspace
+
+1. Open **Import & Backup** or use the recovery controls shown when the
+   ledger fails to open in a valid workspace. Choose **Browse Backup History**
+   and a private folder. This lists its visible `.soloedge.json` files by
+   modification date. Use **Preview Backup File** for a renamed JSON file.
+2. Preview a trusted file and check the format and record counts. Choose
+   **Recover Separate Copy** to write a new unencrypted file beside the
+   launch ledger. The original and backup remain in place.
+3. Choose **Open Copy** under **Recovered workspaces**. Check the banner,
+   time zone and balances. Edits go to that copy. Restarting returns to the
+   original location. Select the same copy again to resume your edits.
+   Save a separate private backup of your recovered work.
+
+Backup history is read on demand. SoloEdge does not schedule backups or
+remember a history folder across launches. Demo copies remain temporary.
+
 ### File compatibility and rollback
 
-Single-total ledgers still use format 1. Any ledger or backup saved with line
-items uses format 2, which older SoloEdge builds refuse to open or overwrite.
-Opening a ledger or previewing a backup does not rewrite it. The short-lived
-prototype that first supported line items wrote them in format 1. This build
-opens those files unchanged; its next explicit save writes format 2. To protect
-one without changing the original, use **Save New Private Backup**. That copy
-uses format 2 right away.
+Ledgers without expense tracking, billing details or corrections use format 1 for single totals
+and format 2 for itemized invoices. Opening a ledger or previewing a backup
+does not rewrite it. Early format-1 ledgers with line items remain readable.
+Their next explicit save or backup uses at least format 2.
 
-Before going back to a pre-itemization build, keep the itemized ledger and a
-protected backup intact. An older build can only use a separate, known
-single-total format-1 copy. No downgrade that discards line items is provided.
+Billing details, invoice numbers and correction history require format 3.
+The first save with a category, repeat schedule or attached receipt uses
+format 4. Corrections retain that history. Both formats reject saves over
+the 32 MiB backup limit.
+Keep a separate pre-upgrade backup for rollback. Older builds refuse newer
+formats and cannot include changes made since that backup.
 
-Both formats use decimal strings for money, UUIDs and structured transaction
+All four formats use decimal strings for money, UUIDs and structured transaction
 references for identity, and numeric dates measured in seconds since
 2001-01-01 00:00:00 UTC. Documents containing malformed records, unsupported
 versions, duplicate identities or invalid settlements are rejected. The

@@ -39,9 +39,7 @@ public struct InvoiceLine: Equatable, Identifiable, Sendable, Codable {
         var sum = Decimal.zero
         for line in lines {
             guard line.amount.currency == currency else { throw InvoiceLineError.currencyMismatch }
-            var value = line.amount.amount
-            var next = Decimal.zero
-            guard NSDecimalAdd(&next, &sum, &value, .plain) == .noError, !next.isNaN else {
+            guard let next = try? sum.addingExactly(line.amount.amount) else {
                 throw InvoiceLineError.inexactTotal
             }
             sum = next

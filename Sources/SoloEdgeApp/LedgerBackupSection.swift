@@ -5,11 +5,19 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LedgerBackupSection: View {
+    let library: RecoveryLibrary
+    let openCopy: (URL) throws -> Void
     let canSave: Bool
     let canRestore: Bool
     let save: (URL) throws -> Void
     let restore: (LedgerBackupPreview) throws -> Void
 
+    @State private var candidates: [BackupCandidate] = []
+    @State private var copies: [BackupCandidate] = []
+    @State private var folder: URL?
+    @State private var selected: URL?
+    @State private var busy = false
+    @State private var source: URL?
     @State private var choosingBackup = false
     @State private var reviewing = false
     @State private var preview: LedgerBackupPreview?
@@ -17,43 +25,125 @@ struct LedgerBackupSection: View {
 
     var body: some View {
         Section("Private ledger backup") {
-            Text("A complete backup contains client and financial records in readable JSON. It is not encrypted. Choose a private local location and do not share it as an AI summary.")
+            Text("A complete backup contains client and financial records, receipt files and prior corrections in readable JSON. It is not encrypted. Choose a private local location and do not share it as an AI summary.")
                 .foregroundStyle(.secondary)
                 .font(.footnote)
             Button("Save New Private Backup…", action: saveBackup)
                 .disabled(!canSave)
             Button("Preview Backup File…") { choosingBackup = true }
-            if let notice { Text(notice) }
-        }
-        .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
-            do {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let file = try FileHandle(forReadingFrom: url)
-                defer { try? file.close() }
-                let bytes = try file.read(upToCount: LedgerFileStore.backupLimitBytes + 1) ?? Data()
-                preview = try LedgerFileStore.previewBackup(bytes)
-                notice = nil
-                reviewing = true
-            } catch let error as CocoaError where error.code == .userCancelled {
-                // The existing ledger is not involved in preview.
-            } catch LedgerStorageError.backupTooLarge {
-                notice = "This backup exceeds the 32 MiB limit."
-            } catch LedgerStorageError.unsupportedVersion(let version) {
-                notice = "Backup format \(version) is unsupported. The current ledger was not changed."
-            } catch {
-                notice = "The backup could not be read or contains invalid records. The current ledger was not changed."
+            Button("Browse Backup History…", action: browse)
+            if busy { ProgressView("Checking private files…") }
+            if let notice { Text(notice).textSelection(.enabled) }
+            if let folder {
+                Text("Files in \(folder.lastPathComponent) · sorted by modification date. Preview to validate each file.")
+                    .foregroundStyle(.secondary)
+                if candidates.isEmpty { Text("No .soloedge.json files found. Use Preview Backup File for renamed backups.") }
+                ForEach(candidates) { item in
+                    row(item, action: "Preview…") { check(item.url, scope: folder) }
+                }
             }
+        }
+        .disabled(busy)
+        .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url): check(url, scope: url)
+            case .failure(let error):
+                if (error as? CocoaError)?.code != .userCancelled { notice = "Could not select the backup." }
+            }
+        }
+        Section("Recovered workspaces") {
+            Text("Preview a backup above to create a separate editable copy beside the original ledger. Check its records and accounting time zone before continuing. Restarting returns to the original launch location.")
+                .foregroundStyle(.secondary)
+            Button("Refresh Copies", action: refresh)
+            ForEach(copies) { item in
+                row(item, action: "Open Copy…") { selected = item.url }
+            }
+        }
+        .disabled(busy)
+        .onAppear { refresh() }
+        .confirmationDialog("Switch to the recovered workspace?", isPresented: Binding(
+            get: { selected != nil }, set: { if !$0 { selected = nil } }
+        ), presenting: selected) { url in
+            Button("Open Copy") {
+                do { try openCopy(url) }
+                catch { notice = "Could not open this copy. Refresh the list or recover another backup." }
+            }
+        } message: { url in
+            Text("\(url.lastPathComponent) will receive your edits for this session. The original ledger is unchanged. Unsaved form entries will be discarded.")
         }
         .sheet(isPresented: $reviewing, onDismiss: { preview = nil }) {
             if let preview { previewSheet(preview) }
         }
     }
 
+    private func refresh() {
+        do { copies = try library.copies() }
+        catch { copies = []; notice = "Could not list recovered copies." }
+    }
+
+    private func row(_ item: BackupCandidate, action: String, perform: @escaping () -> Void) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(item.url.lastPathComponent).textSelection(.enabled)
+                Text("Modified \(item.modified.formatted()) · \(item.size.formatted()) bytes").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(action, action: perform)
+        }
+    }
+
+    private func browse() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.message = "Choose a local backup folder. Only .soloedge.json filenames, sizes and modification dates are listed."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                candidates = try await Task.detached {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try BackupCandidate.list(in: url)
+                }.value
+                folder = url
+                notice = nil
+            } catch {
+                candidates = []
+                folder = nil
+                notice = "Could not read this folder. Choose a private local folder."
+            }
+        }
+    }
+
+    private func check(_ url: URL, scope: URL) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                preview = try await Task.detached {
+                    let scoped = scope.startAccessingSecurityScopedResource()
+                    defer { if scoped { scope.stopAccessingSecurityScopedResource() } }
+                    return try BackupCandidate.preview(url)
+                }.value
+                source = url
+                notice = nil
+                reviewing = true
+            } catch LedgerStorageError.backupTooLarge {
+                notice = "This backup exceeds the 32 MiB limit."
+            } catch LedgerStorageError.unsupportedVersion(let version) {
+                notice = "Backup format \(version) is unsupported. The current ledger was not changed."
+            } catch {
+                notice = "Choose a readable, valid local backup file. Links cannot be previewed. The current ledger was not changed."
+            }
+        }
+    }
+
     private func previewSheet(_ backup: LedgerBackupPreview) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review Private Backup").font(.title2)
+            if let source { Text(source.lastPathComponent).textSelection(.enabled) }
             Text("Format \(backup.version). Record consistency checked; this does not verify who created the backup.")
                 .foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
@@ -63,16 +153,26 @@ struct LedgerBackupSection: View {
                 count("Receipts", backup.receipts)
                 count("Payouts", backup.payouts)
                 count("Expenses", backup.expenses)
+                count("Attached receipts", backup.expenseReceipts)
                 count("Retainers", backup.retainers)
+                count("Corrections", backup.corrections)
             }
-            if !canRestore {
-                Text("Restore is only available before a workspace has saved its first ledger. This ledger will not be overwritten.")
-                    .foregroundStyle(.secondary)
-            }
+            Text("Recover a separate, unencrypted copy in the launch folder. Open it under Recovered workspaces. Existing ledgers stay untouched.")
+                .foregroundStyle(.secondary)
             HStack {
                 Button("Close") { reviewing = false }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Restore to New Ledger") {
+                Button("Recover Separate Copy") {
+                    do {
+                        let url = try library.recover(backup)
+                        notice = "Recovered \(url.lastPathComponent). Open it under Recovered workspaces."
+                        refresh()
+                    } catch {
+                        notice = "Could not create a separate copy. Check free space and folder permissions. Existing files were not replaced."
+                    }
+                    reviewing = false
+                }
+                if canRestore { Button("Restore to New Ledger") {
                     do {
                         try restore(backup)
                         notice = "Backup restored to the new ledger."
@@ -81,7 +181,7 @@ struct LedgerBackupSection: View {
                     }
                     reviewing = false
                 }
-                .disabled(!canRestore)
+                }
             }
         }
         .padding()

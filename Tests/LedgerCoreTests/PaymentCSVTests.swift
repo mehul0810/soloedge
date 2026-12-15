@@ -75,3 +75,46 @@ import Testing
     #expect(report.pendingPayouts["USD"] == Decimal(string: "19.6234567890123456789"))
     #expect(report.bankDeposits == ["INR": Decimal(string: "56.10")!])
 }
+
+@Test func accountingDayAndDuplicateDecisionsSurviveTravel() throws {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: directory) }
+    let suite = "SoloEdge.tests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let india = try #require(TimeZone(identifier: "Asia/Kolkata"))
+    let utc = try #require(TimeZone(secondsFromGMT: 0))
+    #expect(try AccountingCalendar.resolve(in: defaults, initial: india) == india)
+    let store = try LedgerFileStore(fileURL: directory.appendingPathComponent("test.json"))
+    var workspace = try InvoiceWorkspace(store: store)
+    let company = try workspace.addCompany(name: "Example")
+    let project = try workspace.addProject(name: "Test", companyID: company.id)
+    let day = try #require(ISO8601DateFormatter().date(from: "2026-04-01T00:00:00+05:30"))
+    let draft = try workspace.addDraft(projectID: project.id, amount: "100", currency: "INR", issued: day, due: day)
+    try workspace.markIssued(invoiceID: draft.id)
+    try workspace.recordBankPayment(invoiceID: draft.id, amount: "40", receivedAt: day, reference: "txn1")
+    let zone = try AccountingCalendar.resolve(in: defaults, initial: utc)
+    #expect(zone == india)
+    let snapshot = try store.load()
+    let fiscal = try ReportPeriod.year.interval(containing: day.addingTimeInterval(86400), in: zone)
+    let report = try snapshot.reconciledLedger().report(fiscal)
+    #expect(report.invoiceTotals["INR"]?.invoiced == 100)
+    let csv = Data("""
+    \(PaymentCSV.header)
+    direct,Manual bank payment,Local entry,txn1,\(draft.id),40,,INR,2026-04-01
+    direct,Bank,Checking,txn2,\(draft.id),40,,INR,2026-04-01
+    """.utf8)
+    let preview = try PaymentCSV.preview(csv, in: snapshot, timeZone: zone)
+    #expect(preview.rows.first?.status == .duplicate)
+    #expect(preview.possibleDuplicates == [3])
+    let before = try Data(contentsOf: store.fileURL)
+    #expect(throws: PaymentCSVError.invalidRows) { try workspace.commitPaymentImport(preview) }
+    #expect(try Data(contentsOf: store.fileURL) == before)
+    #expect(try workspace.commitPaymentImport(preview, confirmingPossibleDuplicates: true) == 1)
+    let replay = try PaymentCSV.preview(csv, in: store.load(), timeZone: zone)
+    #expect(replay.readyCount == 0 && !replay.hasErrors && replay.possibleDuplicates.isEmpty)
+    AccountingCalendar.select(utc, in: defaults)
+    #expect(try AccountingCalendar.resolve(in: defaults, initial: india) == utc)
+}

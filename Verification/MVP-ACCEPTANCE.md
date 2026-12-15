@@ -30,27 +30,34 @@ at a time.
    controls. Try Tab and Shift–Tab through the company picker, project picker,
    text fields, date pickers, disclosure controls, and buttons. Activate using
    Space or Return. Use Escape or Cancel to dismiss a preview or file dialog.
-   If using VoiceOver, check that the demo banner, controls, amounts and error
-   notices are announced meaningfully. Record issues or controls that cannot be
-   reached; these interactions still need to be verified in the live app.
+   Use ⌘F to find Example Site Refresh. Press Return to open Projects.
+   Check the demo banner, control labels and focus. VoiceOver checks are
+   excluded by owner direction.
 2. **Companies, projects and draft validation.** Select Fictional Design Studio
    and Example Site Refresh. Optionally add a second fictional company and
-   project, then switch back. Try creating a draft for April 2027 with a zero
+   project, then switch back. Open Invoices and use ⌘N. Enter an amount,
+   press Escape, then cancel the discard prompt and verify the amount remains.
+   Try creating a draft for April 2027 with a zero
    or malformed amount. Expect an error and no extra draft. In the seeded
    project expand the USD 200.30 draft, confirm its two lines, and leave it as a
    draft for the report checks. It should not contribute to billed totals.
-3. **CSV preview, direct and platform.** Preview `demo-payments-invalid.csv`.
+3. **CSV preview, direct and platform.** In Import & Backup, preview `demo-payments-invalid.csv`.
    The currency mismatch must block the whole import. Cancel, then preview
    `demo-payments.csv`: one direct INR and two platform USD receipts. Cancel once
    and verify no changes, then import and confirm all three. Preview that same
    file again: all three should be marked already recorded and nothing should
-   be added. If trying manual bank entry as well, do it in a separate demo
+   be added. In Overview, select April 2027 and INR. Open the INR invoice
+   from recent activity. Enter 250.50 dated April 3, 2027. Choose Record Bank
+   Payment and cancel the duplicate prompt. Check that 1,000 remains outstanding.
+   If trying manual bank entry as well, do it in a separate demo
    workspace so the expected totals below stay reproducible.
 4. **Bundled platform payout.** In Platform payouts, pick Example Processor ·
-   Primary and match both receipts. As an invalid attempt, try USD 296.00 on
+   Primary · USD and select both receipts. Check USD 300.50 gross,
+   5.50 fees and 295.00 expected net. As an invalid attempt, try USD 296.00 on
    May 1, 2027: it should fail because same-currency net receipts equal USD
    295.00. Use reference `demo-payout`, deposit date May 1, 2027, and the actual
-   bank currency/amount INR 24,442.55. The two receipts should leave the
+   bank currency/amount INR 24,442.55. Check the effective rate against
+   24,442.55 divided by 295. Review and record the payout. The two receipts should leave the
    matching list.
 5. **Reports and MRR.** Select a date in April 2027. In Month, INR billed is
    1,250.50, INR collected and deposited are 250.50, expenses are 55.05, and net
@@ -88,12 +95,12 @@ at a time.
 9. **Failed-open recovery (packaged release gate).** In a separate disposable
    workspace, use a synthetic ledger with an unsupported format and keep its
    starting bytes for comparison. Confirm the app refuses to open it and
-   leaves it unchanged. Use a known-good synthetic backup and a distinct,
-   empty test workspace; confirm the restored invoice, payout and retainer
-   reopen with matching records. Confirm the original and backup are unchanged.
-   The storage tests exercise this sequence, but the current app's failed-open
-   screen exposes no restore action. The disposable demo launch flag from step
-   8 is a developer QA route, not proof of packaged recovery. Verify a
+   leaves it unchanged. Use **Browse Backup History** on the failed-open
+   screen to locate a known-good synthetic backup. Preview its counts,
+   choose **Recover Separate Copy**, then **Open Copy**. Verify the banner
+   and restored invoice, payout and retainer. Record a test expense, restart,
+   reopen the copy and confirm the edit persisted only there. Compare the
+   original and backup bytes. The demo proves development behavior. Verify a
    supported recovery route in the actual distributable before recommending
    it for real ledgers.
 
@@ -101,6 +108,27 @@ Record the tested SHA, macOS version, steps passed, and any failure. A native
 compile or command-line smoke does not prove file dialogs, focus, VoiceOver,
 or interactive relaunch. Retain or remove only your generated demo folders
 after reviewing them, as desired.
+
+## Billing and corrections in a separate fresh demo
+
+1. Find the itemized draft with ⌘F. Edit it, enter fictional seller details
+   and terms, save, and verify both lines and the original ID. Check the
+   format-3 notice before the first save.
+2. Issue as `INV-0001`. Check that the draft cannot be edited. Export the final
+   PDF into the demo folder and verify seller, client, dates, amount, terms,
+   number and absence of the internal UUID. Cancel a second export.
+3. Duplicate the issued invoice. Save the copy, try issuing with `inv-0001`
+   and expect a rejection. Discard the copy with a reason.
+4. Void the original with a replacement draft. Check that the original number
+   remains reserved and the replacement is unbilled. Issue the replacement with
+   the next number and reopen the same demo. Search by invoice number.
+5. Correct the stationery expense from INR 55.05 to INR 45.05 with a reason.
+   Confirm April net cash increases by INR 10. Check both amounts in Corrections.
+   Preview a backup and check the correction count.
+6. In a separate demo after the bundled payout walkthrough, confirm the matched
+   payment cannot be reversed until the payout is reversed. Reverse the payout,
+   correct a receipt fee and rematch with a fresh payout reference. Verify bank
+   totals and receipt balances after reopening.
 
 ## Optional headless demo fixture check
 
@@ -116,3 +144,30 @@ xcrun swiftc -target arm64-apple-macosx15.0 -swift-version 6 -warnings-as-errors
   Sources/LedgerCore/*.swift Verification/DemoAcceptanceSmoke.swift -o "$demo/DemoAcceptanceSmoke"
 "$demo/DemoAcceptanceSmoke" "$demo" "$empty"
 ```
+
+
+### Expense tracking and term changes
+
+Use a fresh disposable demo for these checks so the report totals above stay reproducible.
+
+1. Save a private backup. Record INR 125.80 under Hosting on 31 January
+   2028 with a monthly repeat and a fictional PDF. Check the format 4
+   notice before saving. Filter by Hosting and January and verify the total.
+2. Review the 29 February suggestion. Cancel and verify no new expense.
+   Record it once without a file. Check that March returns to the 31st.
+   Stop the schedule via Manage and check both charges remain in history.
+3. Reverse the January charge with a reason. Save and preview a backup.
+   Confirm one attachment remains. Restore into an empty demo and verify
+   the original PDF can be saved from correction history to a new file.
+4. Add an ongoing monthly INR 10,000 retainer to a separate demo project.
+   Renew at INR 12,000 from the first of the following month. Check both
+   months' closing MRR and the boundary between the two terms. End the new
+   term on the first of the third month and verify its MRR contribution stops.
+
+### Advanced reports
+
+After the April demo import, choose April 2027 in Reports. In INR, expand
+the 1–30 day band and check the open amount of 1,000. In Clients, verify
+1,250.50 billed and 250.50 collected. In Monthly cash flow, check 250.50
+deposited, 55.05 spent and 195.45 net. Switch to USD and confirm the two
+processor receipts count toward collections without a USD bank deposit.

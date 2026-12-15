@@ -3,10 +3,17 @@ import LedgerCore
 import SwiftUI
 
 struct BusinessReportSection: View {
+    @Environment(\.calendar) private var accounting
     let snapshot: LedgerSnapshot
 
+    @State private var page = ReportPage.totals
+    private struct Query: Hashable {
+        let revision: UUID
+        let interval: DateInterval
+        let zone: TimeZone
+    }
     @State private var period: ReportPeriod = .month
-    @State private var anchorDate = Date.now
+    @Binding var anchorDate: Date
     @State private var yearStart = YearStart.april
     @State private var summary: BusinessSummaryDocument?
     @State private var summaryError = false
@@ -37,13 +44,25 @@ struct BusinessReportSection: View {
             }
         }
         .sheet(item: $summary) { BusinessSummaryPreview(summary: $0) }
-        reportContent
+        Picker("Report", selection: $page) {
+            ForEach(ReportPage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented)
+        if page == .totals {
+            reportContent
+        } else if let interval = try? period.interval(containing: anchorDate, in: accounting.timeZone,
+                                                      fiscalYearStartMonth: yearStart.month) {
+            Text("\(interval.start.accountingDate(accounting)) through \(interval.end.addingTimeInterval(-1).accountingDate(accounting))")
+            ReportBreakdown(page: page, snapshot: snapshot, period: period, anchor: anchorDate, yearStart: yearStart.month)
+                .id(Query(revision: snapshot.revision, interval: interval, zone: accounting.timeZone))
+        } else {
+            Text("Choose a valid reporting period.")
+        }
     }
 
     private func prepareSummary() {
         do {
             let data = try ShareableBusinessSummary.json(from: snapshot, period: period,
-                                                         containing: anchorDate, timeZone: .current,
+                                                         containing: anchorDate, timeZone: accounting.timeZone,
                                                          fiscalYearStartMonth: yearStart.month)
             summary = BusinessSummaryDocument(data: data)
             summaryError = false
@@ -54,11 +73,11 @@ struct BusinessReportSection: View {
 
     @ViewBuilder
     private var reportContent: some View {
-        if let interval = try? period.interval(containing: anchorDate, in: .current,
+        if let interval = try? period.interval(containing: anchorDate, in: accounting.timeZone,
                                                 fiscalYearStartMonth: yearStart.month),
            let report = try? snapshot.reconciledLedger().report(interval) {
-            let start = interval.start.formatted(date: .abbreviated, time: .omitted)
-            let last = interval.end.addingTimeInterval(-1).formatted(date: .abbreviated, time: .omitted)
+            let start = interval.start.accountingDate(accounting)
+            let last = interval.end.addingTimeInterval(-1).accountingDate(accounting)
             let cash = report.cashActivity
             Section {
                 Text("\(start) through \(last)")
@@ -101,6 +120,7 @@ private struct CurrencyReportRow: View {
             LabeledContent("Billed", value: (totals?.invoiced ?? 0).description)
             LabeledContent("Collected", value: (totals?.received ?? 0).description)
             LabeledContent("Outstanding at close", value: (totals?.outstanding ?? 0).description)
+            LabeledContent("Overdue at close", value: (totals?.overdue ?? 0).description)
             LabeledContent("Platform fees", value: platformFees.description)
             LabeledContent("Pending platform proceeds at close", value: pendingProceeds.description)
             LabeledContent("Bank deposits", value: (cash?.bankDeposits ?? 0).description)

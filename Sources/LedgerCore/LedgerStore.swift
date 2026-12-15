@@ -17,6 +17,8 @@ public enum LedgerStorageError: Error, Equatable {
 
 /// Validated records, independent of the file used to store them.
 public struct LedgerSnapshot: Sendable {
+    /// In-memory identity for derived views. Never serialized.
+    public let revision = UUID()
     public let companies: [ClientCompany]
     public let projects: [ClientProject]
     public let invoices: [Invoice]
@@ -24,11 +26,17 @@ public struct LedgerSnapshot: Sendable {
     public let payouts: [BankPayout]
     public let expenses: [Expense]
     public let retainers: [Retainer]
+    public let corrections: [Correction]
+    public let expenseReceipts: [ExpenseReceipt]
+    // All snapshot records are immutable. Keep the indices built during validation
+    // so multiple views can query the same revision without rebuilding them.
+    private let reconciled: ReconciledLedger
 
     public init(invoices: [Invoice] = [], receipts: [ClientReceipt] = [],
                 payouts: [BankPayout] = [], expenses: [Expense] = [],
                 retainers: [Retainer] = [], companies: [ClientCompany] = [],
-                projects: [ClientProject] = []) throws {
+                projects: [ClientProject] = [], corrections: [Correction] = [],
+                expenseReceipts: [ExpenseReceipt] = []) throws {
         // Reconciliation can replay exact duplicates, but a stored record set must not contain any.
         guard Self.isUnique(invoices, by: \.id), Self.isUnique(receipts, by: \.reference),
               Self.isUnique(payouts, by: \.reference), Self.isUnique(expenses, by: \.id),
@@ -49,6 +57,8 @@ public struct LedgerSnapshot: Sendable {
         guard retainers.allSatisfy({ retainer in
             retainer.projectID.map { projectsByID[$0] != nil } ?? true
         }) else { throw InvoiceWorkspaceError.invalidProject }
+        self.corrections = corrections
+        self.expenseReceipts = expenseReceipts
         self.companies = companies
         self.projects = projects
         let dates = invoices.flatMap { [$0.issued, $0.due] } + receipts.map(\.receivedAt)
@@ -59,17 +69,19 @@ public struct LedgerSnapshot: Sendable {
         }
         (self.invoices, self.receipts, self.payouts, self.expenses, self.retainers) =
             (invoices, receipts, payouts, expenses, retainers)
-        _ = try reconciledLedger()
+        reconciled = try ReconciledLedger(invoices: invoices, receipts: receipts, payouts: payouts,
+                                          expenses: expenses, retainers: retainers)
+        try validateExpenses()
+        try validateHistory()
     }
 
     public var isEmpty: Bool {
         companies.isEmpty && projects.isEmpty && invoices.isEmpty && receipts.isEmpty &&
-            payouts.isEmpty && expenses.isEmpty && retainers.isEmpty
+            payouts.isEmpty && expenses.isEmpty && retainers.isEmpty && corrections.isEmpty
     }
 
     public func reconciledLedger() throws -> ReconciledLedger {
-        try ReconciledLedger(invoices: invoices, receipts: receipts, payouts: payouts,
-                             expenses: expenses, retainers: retainers)
+        reconciled
     }
 
     private static func isUnique<Record, Key: Hashable>(
@@ -92,6 +104,8 @@ public struct LedgerFileStore: Sendable {
     public static let backupLimitBytes = 32 * 1024 * 1024
     private static let baseVersion = 1
     private static let itemizedVersion = 2
+    private static let billingVersion = 3
+    private static let expenseVersion = 4
     public let fileURL: URL
 
     public init(fileURL: URL) throws {
@@ -116,6 +130,9 @@ public struct LedgerFileStore: Sendable {
     @discardableResult
     public func save(_ snapshot: LedgerSnapshot, replacing revision: LedgerRevision? = nil) throws -> LedgerRevision {
         let data = try Self.encode(snapshot)
+        guard !snapshot.requiresBillingFormat || data.count <= Self.backupLimitBytes else {
+            throw LedgerStorageError.backupTooLarge
+        }
         return try withExclusiveWriter {
             let current = try readCurrentBytes()
             // Preserve the original error for corrupt or unsupported documents.
@@ -194,6 +211,13 @@ public struct LedgerFileStore: Sendable {
         }
     }
 
+    public static func exportReceipt(_ receipt: ExpenseReceipt, to destination: URL) throws {
+        guard destination.pathExtension.lowercased() == (receipt.name as NSString).pathExtension.lowercased() else {
+            throw ExpenseError.invalidReceipt
+        }
+        try LedgerFileStore(fileURL: destination).writeAtomically(receipt.data, onlyIfNew: true)
+    }
+
     /// Export is explicit: it produces a plaintext copy containing the snapshot's records.
     public func exportData() throws -> Data {
         try Self.encode(load())
@@ -222,6 +246,7 @@ public struct LedgerFileStore: Sendable {
     @discardableResult
     public func restore(_ preview: LedgerBackupPreview) throws -> LedgerRevision {
         let bytes = try Self.encode(preview.records)
+        guard bytes.count <= Self.backupLimitBytes else { throw LedgerStorageError.backupTooLarge }
         return try withExclusiveWriter {
             try writeAtomically(bytes, onlyIfNew: true)
             return LedgerRevision(fileURL: fileURL.standardizedFileURL, bytes: bytes)
@@ -241,6 +266,8 @@ public struct LedgerFileStore: Sendable {
         let retainers: [Retainer]
         let companies: [ClientCompany]?
         let projects: [ClientProject]?
+        let corrections: [Correction]?
+        let expenseReceipts: [ExpenseReceipt]?
     }
 
     private static func encode(_ snapshot: LedgerSnapshot) throws -> Data {
@@ -249,17 +276,20 @@ public struct LedgerFileStore: Sendable {
         encoder.outputFormatting = [.sortedKeys]
         // Version 1 readers ignore optional line fields. A document that has
         // any line items must use a version those readers reject before decoding.
-        let version = snapshot.invoices.contains { !$0.lines.isEmpty } ? itemizedVersion : baseVersion
+        let version = snapshot.requiresExpenseFormat ? expenseVersion : snapshot.requiresBillingFormat ? billingVersion :
+            (snapshot.invoices.contains { !$0.lines.isEmpty } ? itemizedVersion : baseVersion)
         return try encoder.encode(SnapshotDocument(version: version, invoices: snapshot.invoices,
                                              receipts: snapshot.receipts, payouts: snapshot.payouts,
                                              expenses: snapshot.expenses, retainers: snapshot.retainers,
-                                             companies: snapshot.companies, projects: snapshot.projects))
+                                             companies: snapshot.companies, projects: snapshot.projects,
+                                             corrections: version >= billingVersion ? snapshot.corrections : nil,
+                                             expenseReceipts: version == expenseVersion ? snapshot.expenseReceipts : nil))
     }
 
     private static func decode(_ data: Data) throws -> LedgerBackupPreview {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard version == baseVersion || version == itemizedVersion else {
+        guard (baseVersion...expenseVersion).contains(version) else {
             throw LedgerStorageError.unsupportedVersion(version)
         }
         let document = try decoder.decode(SnapshotDocument.self, from: data)
@@ -268,7 +298,14 @@ public struct LedgerFileStore: Sendable {
         let records = try LedgerSnapshot(invoices: document.invoices, receipts: document.receipts,
                                          payouts: document.payouts, expenses: document.expenses,
                                          retainers: document.retainers, companies: document.companies ?? [],
-                                         projects: document.projects ?? [])
+                                         projects: document.projects ?? [], corrections: document.corrections ?? [],
+                                         expenseReceipts: document.expenseReceipts ?? [])
+        guard (document.corrections != nil) == (version >= billingVersion),
+              (document.expenseReceipts != nil) == (version == expenseVersion),
+              records.requiresExpenseFormat == (version == expenseVersion),
+              !records.requiresBillingFormat || version >= billingVersion else {
+            throw BillingError.invalidCorrection
+        }
         return LedgerBackupPreview(version: version, records: records)
     }
 }

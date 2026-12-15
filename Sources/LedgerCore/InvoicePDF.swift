@@ -6,18 +6,64 @@ public enum InvoicePDFError: Error, Equatable {
     case invoiceNotFound
     case missingClientDetails
     case renderingFailed
+    case incompleteInvoice
 }
 
-/// A read-only preview of an invoice record. No payment instructions, external
-/// invoice numbers, seller details, or line items are inferred from ledger data.
+/// Both exports read the saved invoice. Only internal previews include the ledger ID.
 public enum InvoicePDF {
     public static func render(invoiceID: UUID, in snapshot: LedgerSnapshot, timeZone: TimeZone) throws -> Data {
-        guard let invoice = snapshot.invoices.first(where: { $0.id == invoiceID }) else {
+        try document(invoiceID, in: snapshot, timeZone: timeZone, preview: true)
+    }
+
+    public static func renderFinal(invoiceID: UUID, in snapshot: LedgerSnapshot, timeZone: TimeZone) throws -> Data {
+        try document(invoiceID, in: snapshot, timeZone: timeZone, preview: false)
+    }
+
+    private static func document(_ id: UUID, in snapshot: LedgerSnapshot, timeZone: TimeZone,
+                                 preview: Bool) throws -> Data {
+        guard let invoice = snapshot.invoices.first(where: { $0.id == id }) else {
             throw InvoicePDFError.invoiceNotFound
         }
         guard let company = snapshot.companies.first(where: { $0.id == invoice.companyID }),
               let project = snapshot.projects.first(where: { $0.id == invoice.projectID }) else {
             throw InvoicePDFError.missingClientDetails
+        }
+        let number = invoice.number?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard preview || (!invoice.isDraft && !number.isEmpty && invoice.details?.isComplete == true) else {
+            throw InvoicePDFError.incompleteInvoice
+        }
+
+        let dates = DateFormatter()
+        dates.locale = Locale(identifier: "en_US_POSIX")
+        dates.calendar = Calendar(identifier: .gregorian)
+        dates.timeZone = invoice.issuanceZone.flatMap(TimeZone.init(identifier:)) ?? timeZone
+        dates.dateFormat = "yyyy-MM-dd"
+        let issueDate = dates.string(from: invoice.issued)
+        let dueDate = dates.string(from: invoice.due)
+        let total = "\(invoice.total.currency) \(invoice.total.decimalText)"
+        let content = NSMutableAttributedString(string: "")
+        func field(_ label: String, _ value: String, prominent: Bool = false) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            content.append(attributed(label + "\n", size: 10, bold: true, color: accent))
+            content.append(attributed(trimmed + "\n\n", size: prominent ? 18 : 12, bold: prominent))
+        }
+
+        // Keep the complete public reference on every page, including long custom numbers.
+        let reference = makeLine(number, size: 14, bold: true)
+        let width = CGFloat(CTLineGetTypographicBounds(reference, nil, nil, nil))
+        let scale = width > 245 ? 245 / width : 1
+        field("From", invoice.details?.seller ?? "")
+        field("Bill to", [company.name, invoice.details?.billTo ?? ""].joined(separator: "\n"))
+        field("Project", project.name)
+        for (index, line) in invoice.lines.enumerated() {
+            field("Line \(index + 1)   ·   \(line.amount.currency) \(line.amount.decimalText)", line.description)
+        }
+        field("Invoice total", total, prominent: true)
+        field("Payment terms", invoice.details?.terms ?? "")
+        field("Notes", invoice.details?.note ?? "")
+        if preview {
+            field("SoloEdge record reference", invoice.id.uuidString)
         }
 
         var paper = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
@@ -27,34 +73,8 @@ public enum InvoicePDF {
                                   [kCGPDFContextCreator: "SoloEdge"] as CFDictionary) else {
             throw InvoicePDFError.renderingFailed
         }
-
-        let dates = DateFormatter()
-        dates.locale = Locale(identifier: "en_US_POSIX")
-        dates.calendar = Calendar(identifier: .gregorian)
-        dates.timeZone = timeZone
-        dates.dateFormat = "yyyy-MM-dd"
-        let content = NSMutableAttributedString(string: "")
-        func field(_ label: String, _ value: String) {
-            content.append(attributed(label + "\n", size: 10, bold: true))
-            content.append(attributed(value + "\n\n", size: 13))
-        }
-        field("Invoice amount", "\(invoice.total.currency) \(invoice.total.decimalText)")
-        field("Invoice date", dates.string(from: invoice.issued))
-        field("Due date", dates.string(from: invoice.due))
-        field("SoloEdge record reference", invoice.id.uuidString)
-        field("Client company", singleParagraph(company.name))
-        field("Project", singleParagraph(project.name))
-        for (index, line) in invoice.lines.enumerated() {
-            field("Line \(index + 1) · \(line.amount.currency) \(line.amount.decimalText)",
-                  singleParagraph(line.description))
-        }
-        let limitations = invoice.lines.isEmpty
-            ? "This preview omits seller details, line items, and payment terms."
-            : "This preview omits seller details and payment terms."
-        content.append(attributed(limitations, size: 11))
-
         let layout = CTFramesetterCreateWithAttributedString(content as CFAttributedString)
-        let body = CGPath(rect: CGRect(x: 48, y: 65, width: paper.width - 96, height: paper.height - 190),
+        let body = CGPath(rect: CGRect(x: 48, y: 70, width: paper.width - 96, height: paper.height - 220),
                           transform: nil)
         var offset = 0
         var page = 1
@@ -66,15 +86,32 @@ public enum InvoicePDF {
                 throw InvoicePDFError.renderingFailed
             }
             pdf.beginPDFPage(nil)
-            draw("SOLOEDGE  /  INVOICE PREVIEW", at: CGPoint(x: 48, y: paper.height - 61),
-                 in: pdf, size: 19, bold: true)
-            let status = invoice.isDraft ? "DRAFT — NOT ISSUED" : "RECORDED AS ISSUED — PREVIEW COPY"
-            draw(status, at: CGPoint(x: 48, y: paper.height - 88), in: pdf, size: 12, bold: true)
-            pdf.setStrokeColor(CGColor(gray: 0.72, alpha: 1))
-            pdf.strokeLineSegments(between: [CGPoint(x: 48, y: paper.height - 105),
-                                             CGPoint(x: paper.width - 48, y: paper.height - 105)])
+            let top = paper.height
+            let right = paper.width - 48
+            pdf.setFillColor(accent)
+            pdf.fill(CGRect(x: 48, y: top - 38, width: 40, height: 4))
+            draw(makeLine(preview ? "Invoice preview" : "Invoice", size: 25, bold: true),
+                 at: CGPoint(x: 48, y: top - 72), in: pdf)
+            if !number.isEmpty {
+                pdf.saveGState()
+                pdf.translateBy(x: right, y: top - 70)
+                pdf.scaleBy(x: scale, y: scale)
+                draw(reference, at: CGPoint(x: -width, y: 0), in: pdf)
+                pdf.restoreGState()
+            }
+            let caption = preview
+                ? (invoice.isDraft ? "DRAFT — NOT ISSUED" : "RECORDED AS ISSUED — PREVIEW COPY")
+                : "Payment due   \(dueDate)"
+            draw(makeLine(caption, size: 11, bold: true, color: accent),
+                 at: CGPoint(x: 48, y: top - 98), in: pdf)
+            let timeline = preview ? "Invoice date   \(issueDate)      Due date   \(dueDate)" : "Invoice date   \(issueDate)"
+            draw(makeLine(timeline, size: 11), at: CGPoint(x: 48, y: top - 116), in: pdf)
+            pdf.setStrokeColor(CGColor(gray: 0.80, alpha: 1))
+            for y in [top - 132, 58] {
+                pdf.strokeLineSegments(between: [CGPoint(x: 48, y: y), CGPoint(x: right, y: y)])
+            }
             CTFrameDraw(frame, pdf)
-            draw("Page \(page)", at: CGPoint(x: 48, y: 40), in: pdf, size: 10)
+            draw(makeLine("Page \(page)", size: 10), at: CGPoint(x: 48, y: 38), in: pdf)
             pdf.endPDFPage()
             offset = visible.location + visible.length
             page += 1
@@ -83,22 +120,25 @@ public enum InvoicePDF {
         return bytes as Data
     }
 
-    private static func attributed(_ text: String, size: CGFloat, bold: Bool = false) -> NSAttributedString {
+    private static var accent: CGColor { CGColor(red: 0.02, green: 0.35, blue: 0.37, alpha: 1) }
+
+    private static func attributed(_ text: String, size: CGFloat, bold: Bool,
+                                   color: CGColor = CGColor(gray: 0.12, alpha: 1)) -> NSAttributedString {
         let font = CTFontCreateWithName((bold ? "Helvetica-Bold" : "Helvetica") as CFString, size, nil)
         return NSAttributedString(string: text, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.1, alpha: 1)
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
         ])
     }
 
-    private static func singleParagraph(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    private static func makeLine(_ text: String, size: CGFloat, bold: Bool = false,
+                                 color: CGColor = CGColor(gray: 0.12, alpha: 1)) -> CTLine {
+        CTLineCreateWithAttributedString(attributed(text, size: size, bold: bold, color: color))
     }
 
-    private static func draw(_ text: String, at point: CGPoint, in context: CGContext,
-                             size: CGFloat, bold: Bool = false) {
+    private static func draw(_ line: CTLine, at point: CGPoint, in context: CGContext) {
         context.textMatrix = .identity
         context.textPosition = point
-        CTLineDraw(CTLineCreateWithAttributedString(attributed(text, size: size, bold: bold)), context)
+        CTLineDraw(line, context)
     }
 }

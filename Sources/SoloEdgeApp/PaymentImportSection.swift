@@ -4,11 +4,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct PaymentImportSection: View {
+    @Environment(\.calendar) private var accounting
     let snapshot: LedgerSnapshot
-    let commit: (PaymentImportPreview) throws -> Int
+    let commit: (PaymentImportPreview, Bool) throws -> Int
 
     @State private var choosingFile = false
     @State private var preview: PaymentImportPreview?
+    @State private var confirmed = false
     @State private var reviewing = false
     @State private var notice: String?
 
@@ -28,8 +30,9 @@ struct PaymentImportSection: View {
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
                 let data = try file.read(upToCount: PaymentCSV.maxBytes + 1) ?? Data()
-                preview = try PaymentCSV.preview(data, in: snapshot, timeZone: .current)
+                preview = try PaymentCSV.preview(data, in: snapshot, timeZone: accounting.timeZone)
                 notice = nil
+                confirmed = false
                 reviewing = true
             } catch let error as CocoaError where error.code == .userCancelled {
                 // Leaving the picker does not change the ledger.
@@ -46,14 +49,21 @@ struct PaymentImportSection: View {
                         Text("Fix the invalid records in the CSV before importing. Nothing has been saved.")
                             .foregroundStyle(.red)
                     }
+                    if !preview.possibleDuplicates.isEmpty {
+                        Text("Possible duplicates match the invoice, date and amount of another payment. Remove repeated entries from the CSV or confirm they are separate payments.")
+                        Toggle("I verified all flagged payments are distinct", isOn: $confirmed)
+                    }
                     List(preview.rows) { row in
                         VStack(alignment: .leading) {
                             Text("Record \(row.id) · \(status(for: row.status))").bold()
+                            if preview.possibleDuplicates.contains(row.id) {
+                                Label("Possible duplicate", systemImage: "exclamationmark.triangle").bold()
+                            }
                             if let receipt = row.receipt {
                                 Text("\(receipt.reference.source.platform) · \(receipt.reference.source.account) · \(receipt.reference.externalID)")
                                 Text("\(receipt.gross.currency) \(receipt.gross.decimalText) gross"
                                      + (receipt.fee.map { " · \($0.decimalText) fee" } ?? ""))
-                                Text("Invoice \(receipt.invoiceID.uuidString) · \(receipt.receivedAt.formatted(date: .abbreviated, time: .omitted))")
+                                Text("Invoice \(receipt.invoiceID.uuidString) · \(receipt.receivedAt.accountingDate(accounting))")
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -63,14 +73,14 @@ struct PaymentImportSection: View {
                         Button("Cancel") { reviewing = false }.keyboardShortcut(.cancelAction)
                         Button("Import \(preview.readyCount) Payments") {
                             do {
-                                let count = try commit(preview)
+                                let count = try commit(preview, confirmed)
                                 notice = "Imported \(count) payments."
                             } catch {
                                 notice = message(for: error)
                             }
                             reviewing = false
                         }
-                        .disabled(preview.hasErrors || preview.readyCount == 0)
+                        .disabled(preview.hasErrors || preview.readyCount == 0 || (!preview.possibleDuplicates.isEmpty && !confirmed))
                     }
                 }
                 .padding()

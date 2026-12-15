@@ -23,19 +23,20 @@ import Foundation
             let after = try Data(contentsOf: file)
             precondition(before == after)
             print("Opened \(args[1]) without rewriting its bytes.")
-        case "reject-v2":
+        case "reject-v2", "reject-v3", "reject-v4":
+            let expected = args[1] == "reject-v2" ? 2 : (args[1] == "reject-v3" ? 3 : 4)
             let before = try Data(contentsOf: file)
             do {
                 _ = try store.load()
-                preconditionFailure("An old reader opened the itemized ledger")
-            } catch LedgerStorageError.unsupportedVersion(2) {}
+                preconditionFailure("An old reader opened the newer ledger")
+            } catch LedgerStorageError.unsupportedVersion(let version) where version == expected {}
             do {
                 try store.save(LedgerSnapshot())
-                preconditionFailure("An old writer overwrote the itemized ledger")
-            } catch LedgerStorageError.unsupportedVersion(2) {}
+                preconditionFailure("An old writer overwrote the newer ledger")
+            } catch LedgerStorageError.unsupportedVersion(let version) where version == expected {}
             let after = try Data(contentsOf: file)
             precondition(before == after)
-            print("Historical build rejected both open and save. Itemized ledger bytes are unchanged.")
+            print("Historical build rejected both open and save. Newer ledger bytes are unchanged.")
         default:
             preconditionFailure("Unknown compatibility fixture mode")
         }

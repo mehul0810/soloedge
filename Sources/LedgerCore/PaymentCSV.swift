@@ -22,6 +22,8 @@ public struct PaymentImportPreview {
         public let receipt: ClientReceipt?
     }
 
+    /// Row numbers whose amount, invoice and accounting day match another receipt.
+    public let possibleDuplicates: Set<Int>
     public let rows: [Row]
     let originalReceipts: [ClientReceipt]
     var additions: [ClientReceipt] {
@@ -46,9 +48,22 @@ public enum PaymentCSV {
         guard records.first == header.split(separator: ",").map(String.init) else { throw PaymentCSVError.invalidHeader }
         let invoices = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { ($0.id, $0) })
         var known = Dictionary(uniqueKeysWithValues: snapshot.receipts.map { ($0.reference, $0) })
-        var paid = snapshot.receipts.reduce(into: [UUID: Decimal]()) {
-            $0[$1.invoiceID, default: 0] += $1.gross.amount
+        var paid = try snapshot.receipts.reduce(into: [UUID: Decimal]()) {
+            try $0[$1.invoiceID, default: 0].accumulate($1.gross.amount)
         }
+        struct Match: Hashable {
+            let invoice: UUID
+            let day: Date
+            let amount: Decimal
+        }
+        let calendar = AccountingCalendar.calendar(in: timeZone)
+        func match(_ receipt: ClientReceipt) -> Match {
+            Match(invoice: receipt.invoiceID, day: calendar.startOfDay(for: receipt.receivedAt),
+                  amount: receipt.gross.amount)
+        }
+        let reversed = snapshot.reversedPayments
+        var seen = Set(snapshot.receipts.map(match))
+        var possibleDuplicates = Set<Int>()
         var rows: [PaymentImportPreview.Row] = []
         for (index, record) in records.dropFirst().enumerated() {
             let row = index + 2
@@ -82,6 +97,10 @@ public enum PaymentCSV {
                 let fee = cells[6].isEmpty ? nil : try Money(exactText: cells[6], currency: cells[7])
                 let receipt = try ClientReceipt(reference: reference, invoiceID: invoice.id, gross: gross,
                                                 fee: fee, receivedAt: date)
+                if reversed.contains(reference) {
+                    invalid("This reference was reversed. Review Corrections before entering a new reference.", receipt: receipt)
+                    continue
+                }
                 if let existing = known[reference] {
                     if existing == receipt {
                         rows.append(.init(id: row, status: .duplicate, receipt: receipt))
@@ -90,11 +109,15 @@ public enum PaymentCSV {
                     }
                     continue
                 }
-                let total = paid[invoice.id, default: 0] + gross.amount
-                guard !total.isNaN, total <= invoice.total.amount else {
+                guard let total = try? paid[invoice.id, default: 0].addingExactly(gross.amount),
+                      (try? invoice.total.amount.subtractingExactly(total)) != nil else {
+                    invalid("These amounts cannot be combined exactly.", receipt: receipt); continue
+                }
+                guard total <= invoice.total.amount else {
                     invalid("This receipt exceeds the invoice's outstanding amount.", receipt: receipt); continue
                 }
                 paid[invoice.id] = total
+                if !seen.insert(match(receipt)).inserted { possibleDuplicates.insert(row) }
                 known[reference] = receipt
                 rows.append(.init(id: row, status: .ready, receipt: receipt))
             } catch ReconciliationError.invalidReference {
@@ -105,7 +128,7 @@ public enum PaymentCSV {
                 invalid("Enter exact positive decimal amounts without grouping separators.")
             }
         }
-        return PaymentImportPreview(rows: rows, originalReceipts: snapshot.receipts)
+        return PaymentImportPreview(possibleDuplicates: possibleDuplicates, rows: rows, originalReceipts: snapshot.receipts)
     }
 
     static private func localDate(_ text: String, timeZone: TimeZone) -> Date? {

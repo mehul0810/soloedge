@@ -9,6 +9,8 @@ public struct LedgerBackupPreview: Sendable {
     public var invoices: Int { records.invoices.count }
     public var receipts: Int { records.receipts.count }
     public var payouts: Int { records.payouts.count }
+    public var expenseReceipts: Int { records.expenseReceipts.count }
     public var expenses: Int { records.expenses.count }
+    public var corrections: Int { records.corrections.count }
     public var retainers: Int { records.retainers.count }
 }
