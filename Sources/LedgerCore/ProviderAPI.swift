@@ -25,10 +25,12 @@ public struct ProviderAPI: Sendable {
         case .stripe: "api.stripe.com"
         case .razorpay: "api.razorpay.com"
         case .wise: "api.wise.com"
+        case .woocommerce, .freemius: ""
         }
     }
 
     func request(from: Date, through: Date) throws -> URLRequest {
+        guard !host.isEmpty else { throw ProviderError.unsupported }
         guard ProviderSettings.valid(account) else { throw ProviderError.invalidLabel }
         guard from < through, through.timeIntervalSince(from) <= 30 * 86400,
               from.timeIntervalSince1970 >= 0, through <= Date.now.addingTimeInterval(2) else {
@@ -36,6 +38,7 @@ public struct ProviderAPI: Sendable {
         }
         guard !credential.isEmpty, credential.utf8.count <= 4096,
               credential.utf8.allSatisfy({ (33...126).contains($0) }) else { throw ProviderError.credentials }
+        if credential.hasPrefix("cs_") || credential.hasPrefix("ck_") { throw ProviderError.credentials }
         if provider != .stripe && ["sk_live_", "sk_test_", "rk_live_", "rk_test_"].contains(where: credential.hasPrefix) {
             throw ProviderError.credentials
         }
@@ -47,10 +50,11 @@ public struct ProviderAPI: Sendable {
         url.host = host
         let query: [String: String]
         switch provider {
+        case .woocommerce, .freemius: throw ProviderError.unsupported
         case .paypal:
             url.path = "/v1/reporting/transactions"
             query = ["start_date": iso.string(from: from), "end_date": iso.string(from: through),
-                     "fields": "transaction_info", "page_size": "100", "balance_affecting_records_only": "Y"]
+                     "fields": "transaction_info", "page": "1", "page_size": "100", "balance_affecting_records_only": "Y"]
         case .stripe:
             guard credential.hasPrefix("rk_live_") else { throw ProviderError.credentials }
             url.path = "/v1/balance_transactions"
@@ -61,7 +65,7 @@ public struct ProviderAPI: Sendable {
             else { throw ProviderError.credentials }
             auth = "Basic " + Data((identifier + ":" + credential).utf8).base64EncodedString()
             url.path = "/v1/payments"
-            query = ["from": start, "to": end, "count": "100"]
+            query = ["from": start, "to": end, "count": "100", "skip": "0"]
         case .wise:
             guard [identifier, balance].allSatisfy({ (Int64($0) ?? 0) > 0 &&
                 $0.utf8.allSatisfy { (48...57).contains($0) } }),
@@ -82,20 +86,75 @@ public struct ProviderAPI: Sendable {
     }
 
     public func fetch(from: Date, through: Date) async throws -> ProviderBatch {
-        try await fetch(from: from, through: through, transport: Self.send)
+        try await pages(from: from, through: through) { request, remaining in
+            try await Self.sendReport(request, maxBytes: remaining).0
+        }
     }
 
     func fetch(from: Date, through: Date, transport: @Sendable (URLRequest) async throws -> Data) async throws -> ProviderBatch {
-        let request = try request(from: from, through: through)
-        let data = try await transport(request)
-        let report = try decode(data)
-        // Reports use second-level cutoffs, even when DatePicker includes subseconds.
+        try await pages(from: from, through: through) { request, _ in try await transport(request) }
+    }
+
+    private func pages(from: Date, through: Date,
+                       transport: @Sendable (URLRequest, Int) async throws -> Data) async throws -> ProviderBatch {
+        var request = try request(from: from, through: through)
+        // Reports use second-level cutoffs even when DatePicker includes subseconds.
         let lower = from.timeIntervalSince1970.rounded(.down)
         let upper = through.timeIntervalSince1970.rounded(.down) + 1
-        guard report.payments.allSatisfy({ (lower..<upper).contains($0.received.timeIntervalSince1970) }) else {
-            throw ProviderError.invalidResponse
+        var progress = Pagination(window: lower..<upper)
+        var remaining = Self.byteLimit
+        var payments = [ProviderPayment]()
+        var skipped = 0
+        while true {
+            try Task.checkCancellation()
+            let data = try await transport(request, remaining)
+            try Task.checkCancellation()
+            guard data.count <= remaining else { throw ProviderError.tooMany }
+            remaining -= data.count
+            progress.next = nil
+            let report: ProviderBatch
+            do { report = try decode(data, progress: &progress) }
+            catch is DecodingError { throw ProviderError.invalidResponse }
+            guard report.payments.allSatisfy({ (lower..<upper).contains($0.received.timeIntervalSince1970) }) else {
+                throw ProviderError.invalidResponse
+            }
+            payments.append(contentsOf: report.payments)
+            skipped += report.skipped
+            guard let next = progress.next else {
+                return ProviderBatch(provider: provider, account: account, payments: payments, skipped: skipped)
+            }
+            // Razorpay has no has_more. One extra empty page proves an exact multiple of 100.
+            let limit = PaymentCSV.maxRows / 100 + (provider == .razorpay ? 1 : 0)
+            guard progress.page < limit, remaining > 0 else { throw ProviderError.tooMany }
+            progress.page += 1
+            // Only change our own query. Never follow links or URLs supplied in JSON.
+            guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                throw ProviderError.invalidResponse
+            }
+            parts.queryItems = (parts.queryItems ?? []).filter { $0.name != next.name } + [next]
+            guard let updated = parts.url, updated.host == host else { throw ProviderError.invalidResponse }
+            request.url = updated
         }
-        return report
+    }
+
+    private static let byteLimit = 4_194_304
+
+    private struct Pagination {
+        let window: Range<Double>?
+        var page = 1
+        var next: URLQueryItem?
+        var ids = Set<String>()
+        var expected: Int?
+        var paypalAccount: String?
+
+        mutating func record(_ id: String, at instant: Double) throws {
+            guard (1...160).contains(id.utf8.count),
+                  id.wholeMatch(of: /[A-Za-z0-9_:-]+/) != nil,
+                  window?.contains(instant) != false, ids.insert(id).inserted else {
+                throw ProviderError.invalidResponse
+            }
+            guard ids.count <= PaymentCSV.maxRows else { throw ProviderError.tooMany }
+        }
     }
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -105,7 +164,8 @@ public struct ProviderAPI: Sendable {
         }
     }
 
-    private static func send(_ request: URLRequest) async throws -> Data {
+    static func sendReport(_ request: URLRequest, maxBytes: Int) async throws -> (Data, Int?, Int?) {
+        guard maxBytes > 0, maxBytes <= byteLimit else { throw ProviderError.tooMany }
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -119,12 +179,14 @@ public struct ProviderAPI: Sendable {
         }
         guard http.statusCode != 401 && http.statusCode != 403 else { throw ProviderError.permission }
         guard http.statusCode == 200 else { throw ProviderError.unavailable }
+        guard http.expectedContentLength <= maxBytes else { throw ProviderError.tooMany }
         var body = Data()
         for try await byte in bytes {
-            guard body.count < 4_194_304 else { throw ProviderError.tooMany }
+            guard body.count < maxBytes else { throw ProviderError.tooMany }
             body.append(byte)
         }
-        return body
+        return (body, http.value(forHTTPHeaderField: "X-WP-Total").flatMap(Int.init),
+                http.value(forHTTPHeaderField: "X-WP-TotalPages").flatMap(Int.init))
     }
 
     private struct Stripe: Decodable {
@@ -138,6 +200,7 @@ public struct ProviderAPI: Sendable {
     }
 
     private struct Razorpay: Decodable {
+        let count: Int?
         let items: [Item]
         struct Item: Decodable {
             let id, status, currency: String
@@ -149,6 +212,8 @@ public struct ProviderAPI: Sendable {
 
     private struct PayPal: Decodable {
         let total_items: Int
+        let page, total_pages: Int?
+        let account_number: String?
         let transaction_details: [Row]
         struct Row: Decodable { let transaction_info: Item }
         struct Amount: Decodable { let currency_code, value: String }
@@ -174,6 +239,14 @@ public struct ProviderAPI: Sendable {
     }
 
     func decode(_ data: Data) throws -> ProviderBatch {
+        var progress = Pagination(window: nil)
+        let batch = try decode(data, progress: &progress)
+        guard progress.next == nil else { throw ProviderError.tooMany }
+        return batch
+    }
+
+    private func decode(_ data: Data, progress: inout Pagination) throws -> ProviderBatch {
+        guard data.count <= Self.byteLimit else { throw ProviderError.tooMany }
         let decoder = JSONDecoder()
         let iso = ISO8601DateFormatter()
         let fractional = ISO8601DateFormatter()
@@ -201,8 +274,15 @@ public struct ProviderAPI: Sendable {
         switch provider {
         case .stripe:
             let page = try decoder.decode(Stripe.self, from: data)
-            guard !page.has_more else { throw ProviderError.tooMany }
             total = page.data.count
+            guard total <= 100 else { throw ProviderError.tooMany }
+            guard progress.page == 1 || total > 0 else { throw ProviderError.invalidResponse }
+            for line in page.data { try progress.record(line.id, at: Double(line.created)) }
+            if page.has_more {
+                guard progress.window != nil else { throw ProviderError.tooMany }
+                guard let cursor = page.data.last?.id else { throw ProviderError.invalidResponse }
+                progress.next = URLQueryItem(name: "starting_after", value: cursor)
+            }
             for line in page.data where ["charge", "payment"].contains(line.type) && line.status == "available"
                 && line.amount > 0 && line.exchange_rate == nil {
                 try add(line.id, line.amount, line.fee, line.currency.uppercased(), line.created)
@@ -210,7 +290,14 @@ public struct ProviderAPI: Sendable {
         case .razorpay:
             let page = try decoder.decode(Razorpay.self, from: data)
             total = page.items.count
-            guard total < 100 else { throw ProviderError.tooMany }
+            guard total <= 100 else { throw ProviderError.tooMany }
+            guard (progress.window == nil && page.count == nil) || page.count == total else {
+                throw ProviderError.invalidResponse
+            }
+            for line in page.items { try progress.record(line.id, at: Double(line.created_at)) }
+            if total == 100 {
+                progress.next = URLQueryItem(name: "skip", value: String(progress.ids.count))
+            }
             for line in page.items where line.status == "captured" && line.amount_refunded == 0 &&
                 !line.international && line.currency == "INR" {
                 guard let fee = line.fee else { continue }
@@ -219,8 +306,31 @@ public struct ProviderAPI: Sendable {
         case .paypal:
             let page = try decoder.decode(PayPal.self, from: data)
             total = page.transaction_details.count
-            guard total == page.total_items else { throw ProviderError.tooMany }
+            guard total <= 100, page.total_items <= PaymentCSV.maxRows else { throw ProviderError.tooMany }
+            if progress.window == nil && total != page.total_items { throw ProviderError.tooMany }
+            guard page.total_items >= 0 else { throw ProviderError.invalidResponse }
+            let pages = (page.total_items + 99) / 100
+            if progress.page == 1 {
+                progress.expected = page.total_items
+                progress.paypalAccount = page.account_number
+            }
+            guard progress.expected == page.total_items, progress.paypalAccount == page.account_number,
+                  (progress.window == nil && page.page == nil || page.page == progress.page),
+                  (progress.window == nil && page.total_pages == nil || page.total_pages == pages ||
+                    page.total_items == 0 && page.total_pages == 1),
+                  total == min(100, page.total_items - progress.ids.count) else {
+                throw ProviderError.invalidResponse
+            }
+            if progress.page < pages {
+                progress.next = URLQueryItem(name: "page", value: String(progress.page + 1))
+            }
             for line in page.transaction_details.map(\.transaction_info) {
+                guard !line.transaction_id.isEmpty, !line.transaction_event_code.isEmpty else {
+                    throw ProviderError.invalidResponse
+                }
+                let id = line.transaction_id + ":" + line.transaction_event_code
+                let received = try instant(line.transaction_initiation_date)
+                try progress.record(id, at: received.timeIntervalSince1970)
                 let amount = line.transaction_amount
                 guard line.transaction_status == "S",
                       ["T0000","T0002","T0003","T0004","T0005","T0006","T0007","T0011","T0012"].contains(line.transaction_event_code),
@@ -234,11 +344,10 @@ public struct ProviderAPI: Sendable {
                         fee = try Money(exactText: value, currency: raw.currency_code)
                     }
                 }
-                guard !line.transaction_id.isEmpty else { throw ProviderError.invalidResponse }
-                let id = line.transaction_id + ":" + line.transaction_event_code
                 rows.append(try ProviderPayment(reference: id, gross: Money(exactText: amount.value, currency: amount.currency_code),
-                                                fee: fee, received: instant(line.transaction_initiation_date)))
+                                                fee: fee, received: received))
             }
+        case .woocommerce, .freemius: throw ProviderError.unsupported
         case .wise:
             let page = try decoder.decode(Wise.self, from: data)
             total = page.transactions.count

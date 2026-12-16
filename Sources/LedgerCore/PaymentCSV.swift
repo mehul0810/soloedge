@@ -69,6 +69,7 @@ public enum PaymentCSV {
             Match(invoice: receipt.invoiceID, day: calendar.startOfDay(for: receipt.receivedAt),
                   amount: receipt.gross.amount)
         }
+        var gateway = GatewayReferences(snapshot)
         let reversed = snapshot.reversedPayments
         var seen = Set(snapshot.receipts.map(match))
         var possibleDuplicates = Set<Int>()
@@ -121,6 +122,10 @@ public enum PaymentCSV {
                     }
                     continue
                 }
+                guard !gateway.conflicts(with: reference) else {
+                    invalid("This WooCommerce or gateway reference is already used in another source. Check the original payment.", receipt: receipt)
+                    continue
+                }
                 guard let total = try? paid[invoice.id, default: 0].addingExactly(gross.amount),
                       (try? invoice.adjustedAmount.subtractingExactly(total)) != nil else {
                     invalid("These amounts cannot be combined exactly.", receipt: receipt); continue
@@ -130,6 +135,7 @@ public enum PaymentCSV {
                 }
                 paid[invoice.id] = total
                 if !seen.insert(match(receipt)).inserted { possibleDuplicates.insert(row) }
+                gateway.insert(reference)
                 known[reference] = receipt
                 rows.append(.init(id: row, status: .ready, receipt: receipt))
             } catch ReconciliationError.invalidReference {

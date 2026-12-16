@@ -23,9 +23,19 @@ struct ProviderImportView: View {
     @State private var notice: String?
     @State private var verified = false
     @State private var chooseCSV = false
+    @State private var json = false
+    @State private var mapping: MappedStatement?
+    @State private var otherSources = Set<Int>()
+    @State private var filter = MatchFilter.all
+    @State private var query = ""
+    private enum MatchFilter: String, CaseIterable {
+        case all = "All", pending = "To match", selected = "Selected", flagged = "Check", recorded = "Recorded"
+    }
     @State private var confirmFetch = false
     @State private var confirmForget = false
     @State private var results: (ProviderBatch, [ProviderBatch.Match])?
+    @State private var titles = [UUID: String]()
+    @State private var remaining = [UUID: Decimal]()
     @State private var selected: [Int: UUID] = [:]
     @State private var choosingRow: Row?
     @State private var search = ""
@@ -42,14 +52,22 @@ struct ProviderImportView: View {
                     identifier: identifier, balance: balance, currency: currency)
     }
 
-    private var valid: Bool { ProviderSettings.valid(account) }
+    private var valid: Bool {
+        ProviderSettings.valid(account) && !account.hasPrefix("ck_") && !account.hasPrefix("cs_")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             StudioSheetHeader(title: "Match platform payments",
-                              subtitle: results == nil ? "Select an account and payment source" : "Choose the invoice for each payment")
+                              subtitle: mapping != nil ? "Map statement columns" : results == nil ? "Select an account and payment source" : "Choose the invoice for each payment")
             VStack(alignment: .leading, spacing: 12) {
-                if let (batch, matches) = results {
+                if let mapping {
+                    StatementMappingView(statement: mapping, provider: provider, account: account,
+                                         back: { self.mapping = nil }) { batch in
+                        try show(batch)
+                        self.mapping = nil
+                    }
+                } else if let (batch, matches) = results {
                     matchList(batch, matches: matches)
                 } else {
                     settings.disabled(loading != nil)
@@ -62,7 +80,7 @@ struct ProviderImportView: View {
                     Spacer()
                     if let (batch, _) = results {
                         Button("Back") { resetPreview() }
-                        Button("Review \(selected.count) Payments") { prepare(batch) }
+                        Button(selected.count == 1 ? "Review 1 Payment" : "Review \(selected.count) Payments") { prepare(batch) }
                             .buttonStyle(StudioPrimary()).disabled(selected.isEmpty || !verified)
                     }
                 }
@@ -74,12 +92,24 @@ struct ProviderImportView: View {
         .onDisappear { loading?.cancel() }
         .onChange(of: provider) { account = ""; clearCredentials(); readLabel() }
         .onChange(of: account) { clearCredentials() }
-        .onChange(of: selected) { verified = false }
+        .onChange(of: live) { clearCredentials() }
+        .onChange(of: selected) {
+            verified = false
+            notice = nil
+            guard let batch = results?.0 else { return }
+            do {
+                remaining = try batch.remainingBalances(in: snapshot, selected: selected)
+                results = (batch, try batch.matches(in: snapshot, zone: calendar.timeZone, selected: selected))
+            } catch {
+                remaining = [:]
+                notice = "Check the assigned amounts. Clear an invalid selection to continue."
+            }
+        }
         .onChange(of: calendar.timeZone) { dismiss() }
         .confirmationDialog("Fetch from \(provider.rawValue) for \(account)?", isPresented: $confirmFetch) {
             Button("Fetch Payments") { fetch() }
         } message: {
-            Text("Send the supplied credentials and report filters to \(api.host). Verify that the credentials belong to this account. No invoice data is sent and no funds will move.")
+            Text("Send the supplied credentials and report filters to https://\(api.host). Verify that the credentials belong to this account. No invoice data is sent and no funds will move.")
         }
         .confirmationDialog("Remove the saved \(provider.rawValue) login for \(account)?", isPresented: $confirmForget) {
             Button("Remove Login", role: .destructive) {
@@ -90,17 +120,24 @@ struct ProviderImportView: View {
                 } catch { notice = "Couldn’t remove a login for this label." }
             }
         }
-        .fileImporter(isPresented: $chooseCSV, allowedContentTypes: [.commaSeparatedText]) { result in
+        .fileImporter(isPresented: $chooseCSV, allowedContentTypes: json ? [.json] : [.commaSeparatedText]) { result in
             do {
                 let url = try result.get()
                 let scope = url.startAccessingSecurityScopedResource()
                 defer { if scope { url.stopAccessingSecurityScopedResource() } }
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
-                let data = try file.read(upToCount: PaymentCSV.maxBytes + 1) ?? Data()
-                try show(ProviderBatch.statement(data, provider: provider, account: account, zone: calendar.timeZone))
+                let limit = json ? 4_194_304 : PaymentCSV.maxBytes
+                let data = try file.read(upToCount: limit + 1) ?? Data()
+                notice = nil
+                if json {
+                    try show(CommerceReports.decode(data, provider: provider, account: account))
+                } else {
+                    mapping = try MappedStatement(data)
+                }
             } catch let error as CocoaError where error.code == .userCancelled {
-            } catch { notice = "Check the five CSV columns, dates, gross amounts and fees. Use UTF-8, up to 1 MiB and 1,000 rows." }
+            } catch let error as StatementMappingError { notice = error.localizedDescription }
+            catch { notice = json ? "Check the JSON report, provider and payment fields. Use up to 4 MiB and 1,000 rows." : "Couldn’t read this CSV. Choose a readable UTF-8 file up to 1 MiB." }
         }
     }
 
@@ -110,41 +147,59 @@ struct ProviderImportView: View {
                 Picker("Platform", selection: $provider) {
                     ForEach(PaymentProvider.allCases, id: \.self) { Text($0.rawValue) }
                 }
-                .pickerStyle(.segmented).controlSize(.large)
+                .pickerStyle(.menu).controlSize(.large)
                 TextField("Account label", text: $account, prompt: Text("e.g. Business"))
                 Text("Use the same label every time for duplicate checks. Use 1–40 letters, numbers, spaces, dots, underscores or hyphens. Never enter credentials here.")
                     .font(.callout).foregroundStyle(.secondary)
-                if !temporary {
-                    Button("Save Preferred Label") {
-                        do { try connection.saveLabel(); notice = "Saved this label for \(provider.rawValue) in this profile." }
-                        catch { notice = "Couldn’t save the label. Check profile folder permissions." }
-                    }.disabled(!valid)
+                if !temporary && !provider.isCommerce {
+                        Button("Save Preferred Label") {
+                            do { try connection.saveLabel(); notice = "Saved this label for \(provider.rawValue) in this profile." }
+                            catch { notice = "Couldn’t save the label. Check profile folder permissions." }
+                        }.disabled(!valid)
                     Picker("Source", selection: $live) {
-                        Text("Statement CSV").tag(false)
+                        Text("Local file").tag(false)
                         Text("Read from API").tag(true)
                     }.pickerStyle(.segmented).controlSize(.large)
                 }
             }
-            if live && !temporary {
+            if live && !temporary && !provider.isCommerce {
                 apiFields
             } else {
                 Section("Statement CSV") {
                     if temporary { Text("Live connections are unavailable in temporary and recovered workspaces.") }
-                    Text("Convert incoming payments to these columns. Use positive gross and fee amounts, an empty fee for none, a currency code and YYYY-MM-DD. Exclude payouts, transfers, refunds and conversions.")
+                    Text("Choose an export with column headers. Match columns and filter paid statuses on the next screen. Use a stable transaction ID, gross received and actual fees. Example headers")
                     Text(ProviderBatch.header).font(.body.monospaced()).textSelection(.enabled)
                     if provider == .paypal { Text("Use transaction ID followed by a colon and event code to match API references.") }
                     if provider == .stripe { Text("Use the balance transaction ID to match API references.") }
-                    Button("Choose Statement CSV…") { chooseCSV = true }.buttonStyle(StudioPrimary()).disabled(!valid)
+                    if provider.isCommerce {
+                        Text("Use only live sales. Don’t record the same sale through both your storefront and its payment gateway.")
+                    }
+                    Button("Choose Statement CSV…") { json = false; chooseCSV = true }.buttonStyle(StudioPrimary()).disabled(!valid)
+                }
+                if provider.isCommerce {
+                    Section("API response file") {
+                        commerceRules
+                        Button("Choose JSON report…") { json = true; chooseCSV = true }.disabled(!valid)
+                    }
                 }
             }
         }.studioForm()
     }
 
+    @ViewBuilder private var commerceRules: some View {
+        if provider == .woocommerce {
+            Text("Use the WooCommerce orders array. Only paid, unrefunded live WooPayments orders with a transaction ID and verified same-currency fee metadata qualify. Use CSV for other gateways.")
+        } else {
+            Text("Use a single product’s Freemius payments response. Only live, native USD, EUR or GBP payments with zero VAT and a known gateway fee qualify. Platform revenue share is separate. Check refunds against the original report.")
+        }
+    }
+
     @ViewBuilder private var apiFields: some View {
-        Section("Live account · \(api.host)") {
+        Section("Live account · " + api.host) {
             Text("SoloEdge only requests reports. Some provider keys can also move money. Use the least privileged credential available.")
                 .font(.callout)
             switch provider {
+            case .woocommerce, .freemius: EmptyView()
             case .paypal:
                 SecureField("Transaction Search access token", text: $credential)
                 Text("Use a current OAuth bearer token with reporting access. Refresh expired tokens at PayPal.")
@@ -162,17 +217,22 @@ struct ProviderImportView: View {
                 TextField("Currency code", text: $currency)
                 SecureField("Read-only token", text: $credential)
             }
-            HStack {
-                Button("Load Login") { readLogin() }
-                Button("Save to Keychain") { saveLogin() }.disabled(credential.isEmpty)
-                Button("Remove Login…") { confirmForget = true }
-            }.disabled(!valid)
-            Text("Keychain storage is optional and excluded from SoloEdge backups. Keep the exact label to load or remove this login.")
-                .font(.callout).foregroundStyle(.secondary)
+            if provider.isCommerce {
+                Text("Credentials stay in this session. No Keychain or backup copy is made.").foregroundStyle(.secondary)
+            } else {
+                HStack {
+                    Button("Load Login") { readLogin() }
+                    Button("Save to Keychain") { saveLogin() }.disabled(credential.isEmpty)
+                    Button("Remove Login…") { confirmForget = true }
+                }.disabled(!valid)
+                Text("Keychain storage is optional and excluded from SoloEdge backups. Keep the exact label to load or remove this login.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
         Section("Report range · up to 30 days") {
             DatePicker("From", selection: $start, in: ...Date.now)
             DatePicker("Through", selection: $end, in: ...Date.now)
+            Text("Up to 1,000 report rows including exclusions, 4 MiB total. Shorten the range if the report exceeds either limit.")
             Button("Fetch Payments…") { confirmFetch = true }
                 .buttonStyle(StudioPrimary())
                 .disabled(!valid || credential.isEmpty || start >= end || end.timeIntervalSince(start) > 30 * 86400)
@@ -181,15 +241,37 @@ struct ProviderImportView: View {
 
     private func matchList(_ batch: ProviderBatch, matches: [ProviderBatch.Match]) -> some View {
         VStack(alignment: .leading) {
-            Text("\(batch.provider.rawValue) · \(batch.account) · \(batch.payments.count) candidates · \(batch.skipped) excluded")
+            Text("\(batch.provider.rawValue) · \(batch.account) · Eligible \(batch.payments.count) · \(batch.skipped) excluded")
                 .font(.headline)
             Text("Verify each payment with the provider. Excluded events can include refunds, payouts and currency conversions. Only select customer payments. Suggestions use a unique outstanding amount and currency.")
                 .font(.callout)
-            List(batch.payments.indices, id: \.self) { index in
+            HStack {
+                TransactionSearch(prompt: "Find reference or currency", query: $query)
+                Picker("Show", selection: $filter) {
+                    ForEach(MatchFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+            let visible = batch.payments.indices.filter { index in
+                let payment = batch.payments[index]
+                guard query.isEmpty || payment.reference.localizedCaseInsensitiveContains(query) ||
+                        payment.gross.currency.localizedCaseInsensitiveContains(query) else { return false }
+                switch filter {
+                case .all: return true
+                case .pending: return selected[index] == nil && matches[index] != .recorded && matches[index] != .conflict
+                case .selected: return selected[index] != nil
+                case .flagged: return matches[index] == .conflict || otherSources.contains(index)
+                case .recorded: return matches[index] == .recorded
+                }
+            }
+            List(visible, id: \.self) { index in
                 let item = batch.payments[index]
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.reference).font(.headline).textSelection(.enabled)
+                        if otherSources.contains(index) {
+                            Label("Same day and amount in another account", systemImage: "exclamationmark.triangle")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         Text("\(item.received.accountingDate(calendar)) · \(item.gross.currency) \(item.gross.decimalText) gross · \(item.fee?.decimalText ?? "0") fee")
                             .foregroundStyle(.secondary)
                     }
@@ -202,17 +284,22 @@ struct ProviderImportView: View {
                         case .recorded: TransactionBadge(text: "Already recorded", tone: .neutral)
                         case .conflict: TransactionBadge(text: "Conflicting or reversed reference", tone: .attention)
                         case .suggested(let id):
-                            Button("Use " + invoiceTitle(id)) { selected[index] = id }.lineLimit(1)
-                            Button("Other…") { search = ""; choosingRow = Row(id: index) }
+                            if remaining[id] == item.gross.amount && !otherSources.contains(index) {
+                                Button("Use " + invoiceTitle(id)) { selected[index] = id }.lineLimit(1)
+                            }
+                            Button(remaining[id] == item.gross.amount && !otherSources.contains(index) ? "Other…" : "Choose Invoice…") { search = ""; choosingRow = Row(id: index) }
                         case .unmatched:
                             Button("Choose Invoice…") { search = ""; choosingRow = Row(id: index) }
                         }
                     }
-                }.padding(8)
+                }.buttonStyle(.borderless).padding(8)
                     .background(selected[index] == nil ? Color.clear : InvoiceStudio.cobalt.opacity(0.10),
                                 in: RoundedRectangle(cornerRadius: 8))
             }.listStyle(.plain).scrollContentBackground(.hidden)
-            Toggle("I verified these customer payments against refunds, transfers and previous settlements.", isOn: $verified)
+            .overlay {
+                if visible.isEmpty { ContentUnavailableView("No matching payments", systemImage: "magnifyingglass") }
+            }
+            Toggle("I checked all selections, including hidden rows, for refunds, transfers and duplicate sales.", isOn: $verified)
                 .disabled(selected.isEmpty)
         }
         .sheet(item: $choosingRow) { row in
@@ -221,9 +308,9 @@ struct ProviderImportView: View {
                 StudioSheetHeader(title: "Choose an issued invoice",
                                   subtitle: "\(item.gross.currency) \(item.gross.decimalText) · \(item.received.accountingDate(calendar))")
                 VStack(alignment: .leading, spacing: 12) {
-                    TransactionSearch(prompt: "Search by invoice number or ID", query: $search)
+                    TransactionSearch(prompt: "Search by invoice, ID or client", query: $search)
                     let invoices = snapshot.invoices.filter {
-                        !$0.isDraft && $0.total.currency == item.gross.currency && $0.issued <= item.received &&
+                        !$0.isDraft && remaining[$0.id, default: 0] >= item.gross.amount && $0.total.currency == item.gross.currency && $0.issued <= item.received &&
                         (search.isEmpty || invoiceTitle($0.id).localizedCaseInsensitiveContains(search) ||
                             $0.id.uuidString.localizedCaseInsensitiveContains(search))
                     }
@@ -235,14 +322,14 @@ struct ProviderImportView: View {
                             HStack {
                                 Text(invoiceTitle(invoice.id)).fontWeight(.medium)
                                 Spacer()
-                                Text(NSDecimalNumber(decimal: invoice.adjustedAmount).stringValue).monospacedDigit().fontWeight(.semibold)
+                                Text("Open · " + NSDecimalNumber(decimal: remaining[invoice.id, default: 0]).stringValue).monospacedDigit().fontWeight(.semibold)
                             }.padding(.vertical, 6).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
                     .listStyle(.plain).scrollContentBackground(.hidden)
                     .overlay {
                         if invoices.isEmpty {
-                            Text(search.isEmpty ? "No issued invoice for this currency and date." : "No matching invoices.")
+                            Text(search.isEmpty ? "No eligible invoice has enough outstanding in this currency on that date." : "No matching invoices.")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -254,9 +341,7 @@ struct ProviderImportView: View {
     }
 
     private func invoiceTitle(_ id: UUID) -> String {
-        guard let invoice = snapshot.invoices.first(where: { $0.id == id }) else { return id.uuidString }
-        let client = snapshot.companies.first { $0.id == invoice.companyID }?.name ?? ""
-        return (invoice.number ?? String(id.uuidString.prefix(8))) + " " + client
+        titles[id] ?? id.uuidString
     }
 
     private func show(_ results: ProviderBatch) throws {
@@ -264,12 +349,24 @@ struct ProviderImportView: View {
             notice = "No eligible payments. \(results.skipped) records excluded. Check the selected dates and provider rules."
             return
         }
+        let clients = Dictionary(uniqueKeysWithValues: snapshot.companies.map { ($0.id, $0.name) })
+        titles = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { invoice in
+            let number = invoice.number ?? String(invoice.id.uuidString.prefix(8))
+            return (invoice.id, number + " " + (clients[invoice.companyID] ?? ""))
+        })
+        remaining = try results.remainingBalances(in: snapshot)
+        otherSources = results.otherSourceWarnings(in: snapshot, zone: calendar.timeZone)
         self.results = (results, try results.matches(in: snapshot, zone: calendar.timeZone))
         notice = nil
     }
 
     private func resetPreview() {
         results = nil
+        titles.removeAll()
+        remaining.removeAll()
+        filter = .all
+        query = ""
+        otherSources.removeAll()
         verified = false
         selected = [:]
         notice = nil
@@ -289,7 +386,7 @@ struct ProviderImportView: View {
     }
 
     private func fetch() {
-        guard !temporary, loading == nil else { return }
+        guard !temporary, loading == nil, !provider.isCommerce else { return }
         let client = api, from = start, through = end
         notice = nil
         loading = Task {
@@ -314,13 +411,13 @@ struct ProviderImportView: View {
     }
 
     private func readLabel() {
-        guard !temporary else { return }
+        guard !temporary, !provider.isCommerce else { return }
         do { account = try connection.preferredLabel() ?? "" }
         catch { notice = "Couldn’t load saved provider labels." }
     }
 
     private func saveLogin() {
-        guard !temporary else { return }
+        guard !temporary, !provider.isCommerce else { return }
         do {
             try connection.saveLogin(.init(credential: credential, identifier: identifier, balance: balance, currency: currency))
             notice = "Saved in this Mac’s Keychain."
@@ -328,7 +425,7 @@ struct ProviderImportView: View {
     }
 
     private func readLogin() {
-        guard !temporary else { return }
+        guard !temporary, !provider.isCommerce else { return }
         do {
             let login = try connection.readLogin()
             credential = login.credential

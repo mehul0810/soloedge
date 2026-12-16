@@ -12,16 +12,21 @@ struct PaymentImportSection: View {
 
     @State private var providers = false
     @State private var choosingFile = false
-    @State private var preview: PaymentImportPreview?
-    @State private var previewZone: TimeZone?
+    private struct Review: Identifiable {
+        let id = UUID()
+        let plan: PaymentImportPreview
+        let zone: TimeZone
+    }
+
+    @State private var pending: Review?
+    @State private var reviewing: Review?
     @State private var confirmed = false
-    @State private var reviewing = false
     @State private var notice: String?
 
     var body: some View {
         Section("Import invoice payments") {
             Button("Match Platform Payments…") { providers = true }.buttonStyle(StudioPrimary())
-            Text("PayPal, Stripe, Razorpay and Wise · Review incoming payments before importing.")
+            Text("PayPal, Stripe, Razorpay, Wise, WooCommerce and Freemius · Review before importing.")
                 .font(.callout).foregroundStyle(.secondary)
             Button("Preview Generic Payment CSV…") { choosingFile = true }.controlSize(.large)
             Text("Match issued invoices by invoice ID. Nothing is added until you confirm the preview.")
@@ -30,11 +35,12 @@ struct PaymentImportSection: View {
             if let notice { Text(notice) }
         }
         .sheet(isPresented: $providers, onDismiss: {
-            if preview != nil { reviewing = true }
+            guard let pending else { return }
+            self.pending = nil
+            reviewing = pending
         }) {
             ProviderImportView(snapshot: snapshot, ledgerURL: ledgerURL, temporary: temporary) { plan in
-                preview = plan
-                previewZone = accounting.timeZone
+                pending = Review(plan: plan, zone: accounting.timeZone)
                 confirmed = false
                 notice = nil
                 providers = false
@@ -48,11 +54,10 @@ struct PaymentImportSection: View {
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
                 let data = try file.read(upToCount: PaymentCSV.maxBytes + 1) ?? Data()
-                preview = try PaymentCSV.preview(data, in: snapshot, timeZone: accounting.timeZone)
-                previewZone = accounting.timeZone
+                let plan = try PaymentCSV.preview(data, in: snapshot, timeZone: accounting.timeZone)
+                reviewing = Review(plan: plan, zone: accounting.timeZone)
                 notice = nil
                 confirmed = false
-                reviewing = true
             } catch let error as CocoaError where error.code == .userCancelled {
                 // Leaving the picker does not change the ledger.
             } catch {
@@ -60,49 +65,49 @@ struct PaymentImportSection: View {
             }
         }
         .onChange(of: accounting.timeZone) {
-            guard reviewing else { return }
-            reviewing = false
+            guard reviewing != nil || pending != nil else { return }
+            pending = nil
+            reviewing = nil
             notice = "The accounting time zone changed. Preview payments again to verify the dates."
         }
-        .sheet(isPresented: $reviewing, onDismiss: { preview = nil }) {
-            if let preview {
+        .sheet(item: $reviewing) { review in
+            let preview = review.plan
+            VStack(alignment: .leading, spacing: 12) {
+                StudioSheetHeader(title: "Review invoice payments",
+                                  subtitle: "Ready to import · \(preview.readyCount) of \(preview.rows.count)")
                 VStack(alignment: .leading, spacing: 12) {
-                    StudioSheetHeader(title: "Review invoice payments",
-                                      subtitle: "\(preview.readyCount) new payments · \(preview.rows.count) records")
-                    VStack(alignment: .leading, spacing: 12) {
-                        if preview.hasErrors {
-                            Text("Fix the invalid records before importing. Nothing has been saved.")
-                                .foregroundStyle(.red)
-                        }
-                        if !preview.possibleDuplicates.isEmpty {
-                            Text("Possible duplicates match the invoice, date and amount of another payment. Remove repeated entries or confirm they are separate payments.")
-                            Toggle("I verified all flagged payments are distinct", isOn: $confirmed)
-                        }
-                        List(preview.rows) { row in
-                            paymentRow(row, possibleDuplicate: preview.possibleDuplicates.contains(row.id))
-                        }.listStyle(.plain).scrollContentBackground(.hidden)
-                        Divider()
-                        HStack {
-                            Spacer()
-                            Button("Cancel") { reviewing = false }.keyboardShortcut(.cancelAction)
-                            Button("Import \(preview.readyCount) Payments") {
-                                do {
-                                    guard previewZone == accounting.timeZone else { throw PaymentCSVError.stalePreview }
-                                    let count = try commit(preview, confirmed)
-                                    notice = "Imported \(count) payments."
-                                } catch {
-                                    notice = message(for: error)
-                                }
-                                reviewing = false
+                    if preview.hasErrors {
+                        Text("Fix the invalid records before importing. Nothing has been saved.")
+                            .foregroundStyle(.red)
+                    }
+                    if !preview.possibleDuplicates.isEmpty {
+                        Text("Possible duplicates match the invoice, date and amount of another payment. Remove repeated entries or confirm they are separate payments.")
+                        Toggle("I verified all flagged payments are distinct", isOn: $confirmed)
+                    }
+                    List(preview.rows) { row in
+                        paymentRow(row, possibleDuplicate: preview.possibleDuplicates.contains(row.id))
+                    }.listStyle(.plain).scrollContentBackground(.hidden)
+                    Divider()
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { reviewing = nil }.keyboardShortcut(.cancelAction)
+                        Button(preview.readyCount == 1 ? "Import 1 Payment" : "Import \(preview.readyCount) Payments") {
+                            do {
+                                guard review.zone == accounting.timeZone else { throw PaymentCSVError.stalePreview }
+                                let count = try commit(preview, confirmed)
+                                notice = count == 1 ? "Imported 1 payment." : "Imported \(count) payments."
+                            } catch {
+                                notice = message(for: error)
                             }
-                            .buttonStyle(StudioPrimary())
-                            .disabled(preview.hasErrors || preview.readyCount == 0 || (!preview.possibleDuplicates.isEmpty && !confirmed))
+                            reviewing = nil
                         }
-                    }.padding(.horizontal, 22).padding(.bottom, 16)
-                }
-                .frame(minWidth: 650, idealWidth: 720, minHeight: 490, idealHeight: 550)
-                .studioSurface()
+                        .buttonStyle(StudioPrimary())
+                        .disabled(preview.hasErrors || preview.readyCount == 0 || (!preview.possibleDuplicates.isEmpty && !confirmed))
+                    }
+                }.padding(.horizontal, 22).padding(.bottom, 16)
             }
+            .frame(width: 720, height: 530)
+            .studioSurface()
         }
     }
 

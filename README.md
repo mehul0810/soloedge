@@ -4,7 +4,13 @@ A Swift reporting core for an Apple Silicon Mac invoicing app. This prototype
 calculates invoice balances, reconciles platform receipts with bank deposits and
 reports monthly recurring revenue (MRR). It is not a finished app.
 
-## Working in 0.8.0
+## Payment imports in 0.9.0
+
+Open **Import & Backup → Match Platform Payments** to map statement columns, select paid statuses and review open invoice balances. WooCommerce and Freemius accept local CSV and JSON reports. PayPal, Stripe and Razorpay now support multi-page reports. Wise keeps its existing import flow.
+
+Read the [payment import guide](Verification/PHASE-9.md) for eligible transactions, limits and duplicate checks.
+
+## Billing and expenses
 
 - Press **⌘K** to find a command or screen. Use the arrow keys and Return to select a result.
 - In **Invoices**, use fixed prices or enter hours, days or units with a rate. Choose Classic, Navy or Graphite and check Preview. Business settings supply the logo for new invoices.
