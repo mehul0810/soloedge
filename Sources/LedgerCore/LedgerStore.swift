@@ -106,6 +106,8 @@ public struct LedgerFileStore: Sendable {
     private static let itemizedVersion = 2
     private static let billingVersion = 3
     private static let expenseVersion = 4
+    private static let gstVersion = 5
+    public static let latestVersion = gstVersion
     public let fileURL: URL
 
     public init(fileURL: URL) throws {
@@ -276,20 +278,20 @@ public struct LedgerFileStore: Sendable {
         encoder.outputFormatting = [.sortedKeys]
         // Version 1 readers ignore optional line fields. A document that has
         // any line items must use a version those readers reject before decoding.
-        let version = snapshot.requiresExpenseFormat ? expenseVersion : snapshot.requiresBillingFormat ? billingVersion :
+        let version = snapshot.requiresGSTFormat ? gstVersion : snapshot.requiresExpenseFormat ? expenseVersion : snapshot.requiresBillingFormat ? billingVersion :
             (snapshot.invoices.contains { !$0.lines.isEmpty } ? itemizedVersion : baseVersion)
         return try encoder.encode(SnapshotDocument(version: version, invoices: snapshot.invoices,
                                              receipts: snapshot.receipts, payouts: snapshot.payouts,
                                              expenses: snapshot.expenses, retainers: snapshot.retainers,
                                              companies: snapshot.companies, projects: snapshot.projects,
                                              corrections: version >= billingVersion ? snapshot.corrections : nil,
-                                             expenseReceipts: version == expenseVersion ? snapshot.expenseReceipts : nil))
+                                             expenseReceipts: version >= expenseVersion ? snapshot.expenseReceipts : nil))
     }
 
     private static func decode(_ data: Data) throws -> LedgerBackupPreview {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard (baseVersion...expenseVersion).contains(version) else {
+        guard (baseVersion...latestVersion).contains(version) else {
             throw LedgerStorageError.unsupportedVersion(version)
         }
         let document = try decoder.decode(SnapshotDocument.self, from: data)
@@ -300,9 +302,10 @@ public struct LedgerFileStore: Sendable {
                                          retainers: document.retainers, companies: document.companies ?? [],
                                          projects: document.projects ?? [], corrections: document.corrections ?? [],
                                          expenseReceipts: document.expenseReceipts ?? [])
-        guard (document.corrections != nil) == (version >= billingVersion),
-              (document.expenseReceipts != nil) == (version == expenseVersion),
-              records.requiresExpenseFormat == (version == expenseVersion),
+        guard records.requiresGSTFormat == (version == gstVersion),
+              (document.corrections != nil) == (version >= billingVersion),
+              (document.expenseReceipts != nil) == (version >= expenseVersion),
+              version == gstVersion || records.requiresExpenseFormat == (version == expenseVersion),
               !records.requiresBillingFormat || version >= billingVersion else {
             throw BillingError.invalidCorrection
         }

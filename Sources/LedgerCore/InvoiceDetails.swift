@@ -5,8 +5,14 @@ public struct InvoiceDetails: Codable, Sendable, Equatable {
     public let billTo: String
     public let terms: String
     public let note: String
+    public let logo: Data?
+    public let gst: GST?
+    public let notes: [GSTNote]?
 
-    public init(seller: String, billTo: String, terms: String, note: String) {
+    public init(seller: String, billTo: String, terms: String, note: String, gst: GST? = nil, notes: [GSTNote]? = nil, logo: Data? = nil) {
+        self.logo = logo
+        self.gst = gst
+        self.notes = notes
         self.seller = seller.trimmingCharacters(in: .whitespacesAndNewlines)
         self.billTo = billTo.trimmingCharacters(in: .whitespacesAndNewlines)
         self.terms = terms.trimmingCharacters(in: .whitespacesAndNewlines)

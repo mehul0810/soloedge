@@ -53,3 +53,36 @@ public struct PayoutBreakdown: Sendable {
         return !rate.isNaN && rate > 0 ? rate : nil
     }
 }
+
+extension PayoutBreakdown {
+    /// Offer an exact single receipt, pair or entire eligible group. Never
+    /// guess exchange rates or choose between two matching combinations.
+    public static func suggestion(pending: [ClientReceipt], deposit: Money, on date: Date,
+                                  calendar: Calendar) throws -> Set<TransactionReference>? {
+        guard let source = pending.first?.reference.source, source.kind == .intermediary,
+              pending.allSatisfy({ $0.reference.source == source && $0.gross.currency == deposit.currency }),
+              Set(pending.map(\.reference)).count == pending.count else { return nil }
+        let day = calendar.startOfDay(for: date)
+        let candidates = pending.filter { $0.net > 0 && calendar.startOfDay(for: $0.receivedAt) <= day }
+        guard !candidates.isEmpty else { return nil }
+        var amounts = [Decimal: [TransactionReference]]()
+        var found: Set<TransactionReference>?
+        var total = Decimal.zero
+        for item in candidates {
+            try total.accumulate(item.net)
+            if item.net == deposit.amount {
+                guard found == nil else { return nil }
+                found = [item.reference]
+            } else if item.net < deposit.amount {
+                let difference = try deposit.amount.subtractingExactly(item.net)
+                if let prior = amounts[difference], let other = prior.first {
+                    guard prior.count == 1, found == nil else { return nil }
+                    found = [other, item.reference]
+                }
+            }
+            amounts[item.net, default: []].append(item.reference)
+        }
+        if total == deposit.amount { return Set(candidates.map(\.reference)) }
+        return found
+    }
+}

@@ -17,17 +17,59 @@ swift run --scratch-path "$demo/build" SoloEdge --demo-ledger-dir "$demo"
 
 The script creates a private temporary workspace, seeds it with invented data,
 and prints its path. It does not launch the app or look at Application Support.
-The last command launches the app **only when you're ready to test**. Stop if
+The last command opens the profile chooser. Verify **Temporary test folder**,
+then select **Existing ledger** for the seeded fixture. Stop if
 you don't see the **Disposable demo workspace** banner. Do not launch without
 `--demo-ledger-dir`, drag in an actual statement, or select the regular SoloEdge
 data folder. Use only the generated temporary folders for files created below.
 Quit between tests that use different workspace directories; run one instance
 at a time.
 
+## Packaged demo
+
+For a separate test of the extracted local app, quit the source build first.
+Run these commands from the repository root.
+
+```sh
+app=$(bash Packaging/build-local.sh | tail -n 1)
+demo=$(bash Verification/prepare-demo.sh)
+test -d "$demo" && test -d "$app" && \
+  "$(dirname "$app")/check/SoloEdge.app/Contents/MacOS/SoloEdge" --demo-ledger-dir "$demo"
+```
+
+Select **Existing ledger** in the temporary test folder. Check the demo banner.
+Use ⌘1 through ⌘9 in Go menu order, then ⌘, for Settings. Check that General
+and the toolbar agree on appearance. In Business & Tax, verify that the
+Save Changes button stays visible when scrolling and remains disabled until
+something changes. Check that Backup & Sync identifies the temporary folder.
+Expand More in the sidebar to reach Activity History and Import & Backup.
+Change the window width with an invoice selected. Check that the
+selected invoice remains reachable, ⌘[ closes it, and switching invoices
+keeps unposted amounts separate. Inspect the PDF before saving a draft.
+In Reports advance from December to January and back. Check keyboard focus,
+contrast and control labels in light and dark appearances and repeat on
+the minimum supported macOS version before distribution.
+
+Local signature checks do not establish distribution readiness. Before any
+separately approved release, confirm the bundle identifier and build number,
+review signing and notarization, validate the final archive on a clean Mac
+and exercise backup recovery with disposable data. VoiceOver and narration
+checks are excluded by owner direction.
+
+## Local profiles
+
+Use a fresh `--empty` fixture and the temporary launch command above. Check
+that an empty name disables creation and a path like `../example` is rejected.
+Create Studio, save a fictional client, then switch profiles. Cancel once and
+check the client remains. Confirm the switch, reject the duplicate name
+`studio`, then create Personal. Verify its clients and recovered copies are
+empty. Quit and reopen with the same temporary directory. Select Studio and
+confirm its client remains. Check that an existing ledger still opens separately.
+
 ## Walkthrough
 
 1. **Keyboard and labels.** On macOS, enable Keyboard navigation if Tab skips
-   controls. Try Tab and Shift–Tab through the company picker, project picker,
+   controls. Try Tab and Shift–Tab through the client list, project list,
    text fields, date pickers, disclosure controls, and buttons. Activate using
    Space or Return. Use Escape or Cancel to dismiss a preview or file dialog.
    Use ⌘F to find Example Site Refresh. Press Return to open Projects.
@@ -39,7 +81,7 @@ at a time.
    press Escape, then cancel the discard prompt and verify the amount remains.
    Try creating a draft for April 2027 with a zero
    or malformed amount. Expect an error and no extra draft. In the seeded
-   project expand the USD 200.30 draft, confirm its two lines, and leave it as a
+   project open the USD 200.30 draft, confirm its two lines, and leave it as a
    draft for the report checks. It should not contribute to billed totals.
 3. **CSV preview, direct and platform.** In Import & Backup, preview `demo-payments-invalid.csv`.
    The currency mismatch must block the whole import. Cancel, then preview
@@ -87,9 +129,9 @@ at a time.
    Quit SoloEdge. In the same shell, run
    `empty=$(bash Verification/prepare-demo.sh --empty)` and then
    `swift run --scratch-path "$demo/build" SoloEdge --demo-ledger-dir "$empty"`.
-   Check the demo banner, preview the backup from **the first demo folder**, then
+   Create a local profile in the temporary test folder. Check the demo banner, preview the backup from **the first demo folder**, then
    explicitly restore into this never-saved workspace. Quit and reopen the
-   empty-workspace command with the same path. The invoice, payout, report
+   empty-workspace command with the same path and select that profile. The invoice, payout, report
    and retainer should still be present. Do not move or overwrite your normal
    ledger to test restoration.
 9. **Failed-open recovery (packaged release gate).** In a separate disposable
@@ -123,7 +165,7 @@ after reviewing them, as desired.
    remains reserved and the replacement is unbilled. Issue the replacement with
    the next number and reopen the same demo. Search by invoice number.
 5. Correct the stationery expense from INR 55.05 to INR 45.05 with a reason.
-   Confirm April net cash increases by INR 10. Check both amounts in Corrections.
+   Confirm April net cash increases by INR 10. Check both amounts in Activity History.
    Preview a backup and check the correction count.
 6. In a separate demo after the bundled payout walkthrough, confirm the matched
    payment cannot be reversed until the payout is reversed. Reverse the payout,
@@ -171,3 +213,16 @@ the 1–30 day band and check the open amount of 1,000. In Clients, verify
 1,250.50 billed and 250.50 collected. In Monthly cash flow, check 250.50
 deposited, 55.05 spent and 195.45 net. Switch to USD and confirm the two
 processor receipts count toward collections without a USD bank deposit.
+
+### Dashboard and invoice navigation
+
+1. After importing the demo payments, use ⌘F to search for a payment reference.
+   Verify its invoice context, select a result with the arrow keys and press Return.
+2. In Invoices, filter by Draft, switch to All and search for the formatted
+   amount of an issued invoice. Open it and use ⌘[ to check the filter remains.
+3. Open a partially paid invoice and choose Use Balance. Record a small
+   fictional expense with ⇧⌘E. Check the invoice and payment amount remain
+   visible and the payment has not been posted.
+4. In a separate demo, make a second client and project. Start a new draft
+   with ⌘N, switch projects and check that the saved invoice belongs to the
+   chosen client. Check the counts in Clients.

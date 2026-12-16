@@ -16,3 +16,6 @@ Backups/
 .env.*
 *.soloedge.json
 .soloedge-save-*/
+
+# Encrypted profile snapshots
+*.soloedgevault

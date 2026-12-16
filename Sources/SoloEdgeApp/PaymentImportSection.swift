@@ -6,21 +6,39 @@ import UniformTypeIdentifiers
 struct PaymentImportSection: View {
     @Environment(\.calendar) private var accounting
     let snapshot: LedgerSnapshot
+    let ledgerURL: URL
+    let temporary: Bool
     let commit: (PaymentImportPreview, Bool) throws -> Int
 
+    @State private var providers = false
     @State private var choosingFile = false
     @State private var preview: PaymentImportPreview?
+    @State private var previewZone: TimeZone?
     @State private var confirmed = false
     @State private var reviewing = false
     @State private var notice: String?
 
     var body: some View {
         Section("Import invoice payments") {
-            Button("Preview Generic Payment CSV…") { choosingFile = true }
+            Button("Match Platform Payments…") { providers = true }.buttonStyle(StudioPrimary())
+            Text("PayPal, Stripe, Razorpay and Wise · Review incoming payments before importing.")
+                .font(.callout).foregroundStyle(.secondary)
+            Button("Preview Generic Payment CSV…") { choosingFile = true }.controlSize(.large)
             Text("Match issued invoices by invoice ID. Nothing is added until you confirm the preview.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             if let notice { Text(notice) }
+        }
+        .sheet(isPresented: $providers, onDismiss: {
+            if preview != nil { reviewing = true }
+        }) {
+            ProviderImportView(snapshot: snapshot, ledgerURL: ledgerURL, temporary: temporary) { plan in
+                preview = plan
+                previewZone = accounting.timeZone
+                confirmed = false
+                notice = nil
+                providers = false
+            }
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.commaSeparatedText]) { result in
             do {
@@ -31,6 +49,7 @@ struct PaymentImportSection: View {
                 defer { try? file.close() }
                 let data = try file.read(upToCount: PaymentCSV.maxBytes + 1) ?? Data()
                 preview = try PaymentCSV.preview(data, in: snapshot, timeZone: accounting.timeZone)
+                previewZone = accounting.timeZone
                 notice = nil
                 confirmed = false
                 reviewing = true
@@ -40,61 +59,78 @@ struct PaymentImportSection: View {
                 notice = message(for: error)
             }
         }
+        .onChange(of: accounting.timeZone) {
+            guard reviewing else { return }
+            reviewing = false
+            notice = "The accounting time zone changed. Preview payments again to verify the dates."
+        }
         .sheet(isPresented: $reviewing, onDismiss: { preview = nil }) {
             if let preview {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Review invoice payments").font(.title2)
-                    Text("\(preview.readyCount) new payments · \(preview.rows.count) CSV records")
-                    if preview.hasErrors {
-                        Text("Fix the invalid records in the CSV before importing. Nothing has been saved.")
-                            .foregroundStyle(.red)
-                    }
-                    if !preview.possibleDuplicates.isEmpty {
-                        Text("Possible duplicates match the invoice, date and amount of another payment. Remove repeated entries from the CSV or confirm they are separate payments.")
-                        Toggle("I verified all flagged payments are distinct", isOn: $confirmed)
-                    }
-                    List(preview.rows) { row in
-                        VStack(alignment: .leading) {
-                            Text("Record \(row.id) · \(status(for: row.status))").bold()
-                            if preview.possibleDuplicates.contains(row.id) {
-                                Label("Possible duplicate", systemImage: "exclamationmark.triangle").bold()
-                            }
-                            if let receipt = row.receipt {
-                                Text("\(receipt.reference.source.platform) · \(receipt.reference.source.account) · \(receipt.reference.externalID)")
-                                Text("\(receipt.gross.currency) \(receipt.gross.decimalText) gross"
-                                     + (receipt.fee.map { " · \($0.decimalText) fee" } ?? ""))
-                                Text("Invoice \(receipt.invoiceID.uuidString) · \(receipt.receivedAt.accountingDate(accounting))")
-                                    .foregroundStyle(.secondary)
-                            }
+                    StudioSheetHeader(title: "Review invoice payments",
+                                      subtitle: "\(preview.readyCount) new payments · \(preview.rows.count) records")
+                    VStack(alignment: .leading, spacing: 12) {
+                        if preview.hasErrors {
+                            Text("Fix the invalid records before importing. Nothing has been saved.")
+                                .foregroundStyle(.red)
                         }
-                    }
-                    HStack {
-                        Spacer()
-                        Button("Cancel") { reviewing = false }.keyboardShortcut(.cancelAction)
-                        Button("Import \(preview.readyCount) Payments") {
-                            do {
-                                let count = try commit(preview, confirmed)
-                                notice = "Imported \(count) payments."
-                            } catch {
-                                notice = message(for: error)
-                            }
-                            reviewing = false
+                        if !preview.possibleDuplicates.isEmpty {
+                            Text("Possible duplicates match the invoice, date and amount of another payment. Remove repeated entries or confirm they are separate payments.")
+                            Toggle("I verified all flagged payments are distinct", isOn: $confirmed)
                         }
-                        .disabled(preview.hasErrors || preview.readyCount == 0 || (!preview.possibleDuplicates.isEmpty && !confirmed))
-                    }
+                        List(preview.rows) { row in
+                            paymentRow(row, possibleDuplicate: preview.possibleDuplicates.contains(row.id))
+                        }.listStyle(.plain).scrollContentBackground(.hidden)
+                        Divider()
+                        HStack {
+                            Spacer()
+                            Button("Cancel") { reviewing = false }.keyboardShortcut(.cancelAction)
+                            Button("Import \(preview.readyCount) Payments") {
+                                do {
+                                    guard previewZone == accounting.timeZone else { throw PaymentCSVError.stalePreview }
+                                    let count = try commit(preview, confirmed)
+                                    notice = "Imported \(count) payments."
+                                } catch {
+                                    notice = message(for: error)
+                                }
+                                reviewing = false
+                            }
+                            .buttonStyle(StudioPrimary())
+                            .disabled(preview.hasErrors || preview.readyCount == 0 || (!preview.possibleDuplicates.isEmpty && !confirmed))
+                        }
+                    }.padding(.horizontal, 22).padding(.bottom, 16)
                 }
-                .padding()
-                .frame(minWidth: 620, minHeight: 460)
+                .frame(minWidth: 650, idealWidth: 720, minHeight: 490, idealHeight: 550)
+                .studioSurface()
             }
         }
     }
 
-    private func status(for status: PaymentImportPreview.Status) -> String {
-        switch status {
-        case .ready: "Ready"
-        case .duplicate: "Already recorded; skip"
-        case let .invalid(reason): reason
-        }
+    private func paymentRow(_ row: PaymentImportPreview.Row, possibleDuplicate: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Record \(row.id)").font(.headline)
+                switch row.status {
+                case .ready: TransactionBadge(text: "Ready", tone: .complete)
+                case .duplicate: TransactionBadge(text: "Already recorded · Skip", tone: .neutral)
+                case .invalid: TransactionBadge(text: "Invalid", tone: .attention)
+                }
+                if possibleDuplicate { TransactionBadge(text: "Possible duplicate", tone: .attention) }
+                Spacer()
+                if let receipt = row.receipt {
+                    Text(receipt.gross.currency + " " + receipt.gross.decimalText)
+                        .font(.system(size: 16, weight: .semibold)).monospacedDigit()
+                }
+            }
+            if case .invalid(let reason) = row.status { Text(reason).foregroundStyle(.red) }
+            if let receipt = row.receipt {
+                Text("\(receipt.reference.source.platform) · \(receipt.reference.source.account) · \(receipt.reference.externalID)")
+                Text("\(receipt.receivedAt.accountingDate(accounting)) · \(receipt.gross.decimalText) gross"
+                     + (receipt.fee.map { " · \($0.decimalText) fee" } ?? ""))
+                    .font(.callout).foregroundStyle(.secondary)
+                Text("Invoice \(receipt.invoiceID.uuidString)").font(.callout).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 6).textSelection(.enabled)
     }
 
     private func message(for error: any Error) -> String {
@@ -104,10 +140,10 @@ struct PaymentImportSection: View {
         case PaymentCSVError.invalidEncoding: "Use a UTF-8 CSV."
         case PaymentCSVError.invalidHeader: "The header must be: \(PaymentCSV.header)"
         case PaymentCSVError.invalidCSV: "Check CSV quotes. Fields containing line breaks are not supported."
-        case PaymentCSVError.stalePreview: "Payments changed after preview. Open the CSV again."
-        case LedgerStorageError.staleWorkspace: "Another session changed the ledger. Reopen SoloEdge and preview the CSV again."
-        case LedgerStorageError.writerBusy: "Another session is saving. Wait briefly and preview the CSV again."
-        default: "The CSV could not be saved. No imported rows were written."
+        case PaymentCSVError.stalePreview: "Payments changed after preview. Preview payments again."
+        case LedgerStorageError.staleWorkspace: "Another session changed the ledger. Reopen SoloEdge and preview payments again."
+        case LedgerStorageError.writerBusy: "Another session is saving. Wait briefly and preview payments again."
+        default: "The payments could not be saved. No imported rows were written."
         }
     }
 }

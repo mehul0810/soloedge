@@ -70,12 +70,18 @@ extension LedgerSnapshot {
             if let i = month(invoice.issued) {
                 try rows[code, default: empty].months[i].billed.accumulate(invoice.total.amount)
             }
+            for adjustment in invoice.adjustments(before: interval.end) {
+                if adjustment.date >= interval.start { try client.billed.accumulate(adjustment.delta) }
+                if let i = month(adjustment.date) {
+                    try rows[code, default: empty].months[i].billed.accumulate(adjustment.delta)
+                }
+            }
             var paid = Decimal.zero
             for receipt in payments[invoice.id, default: []] where receipt.receivedAt < interval.end {
                 try paid.accumulate(receipt.gross.amount)
                 if receipt.receivedAt >= interval.start { try client.collected.accumulate(receipt.gross.amount) }
             }
-            let balance = try invoice.total.amount.subtractingExactly(paid)
+            let balance = try invoice.adjustedAmount(before: interval.end).subtractingExactly(paid)
             try client.outstanding.accumulate(balance)
             clients[code, default: [:]][id] = client
             if balance > 0, invoice.due < interval.end {

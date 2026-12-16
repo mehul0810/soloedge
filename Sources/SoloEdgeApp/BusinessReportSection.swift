@@ -1,61 +1,139 @@
-import Foundation
 import LedgerCore
 import SwiftUI
 
 struct BusinessReportSection: View {
     @Environment(\.calendar) private var accounting
     let snapshot: LedgerSnapshot
-
-    @State private var page = ReportPage.totals
-    private struct Query: Hashable {
-        let revision: UUID
-        let interval: DateInterval
-        let zone: TimeZone
-    }
-    @State private var period: ReportPeriod = .month
     @Binding var anchorDate: Date
-    @State private var yearStart = YearStart.april
+    @Binding var fiscalMonth: Int
+    @State private var period = ReportPeriod.month
+    @State private var gstMonth = Date.now
+    @State private var page = ReportPage.totals
+    @State private var currency = ""
     @State private var summary: BusinessSummaryDocument?
-    @State private var summaryError = false
+    @State private var notice: String?
+    @State private var data: ReportStudioData?
+    @State private var failed = false
 
-    private enum YearStart: Hashable {
-        case january, april
-        var month: Int { self == .april ? 4 : 1 }
+    private var interval: DateInterval? {
+        try? period.interval(containing: anchorDate, in: accounting.timeZone, fiscalYearStartMonth: fiscalMonth)
+    }
+
+    private var query: ReportStudioData.Query? {
+        interval.map { .init(revision: snapshot.revision, interval: $0, zone: accounting.timeZone,
+                             period: period, fiscalMonth: fiscalMonth) }
+    }
+
+    private var current: ReportStudioData? { data?.query == query ? data : nil }
+    private var codes: [String] { current?.currencies ?? [] }
+    private var code: String { codes.contains(currency) ? currency : codes.first ?? "" }
+
+    private var periodLabel: String {
+        guard let interval else { return "Choose a period" }
+        if period == .month {
+            return interval.start.formatted(Date.FormatStyle(calendar: accounting, timeZone: accounting.timeZone)
+                .month(.wide).year())
+        }
+        return ReportStudioData.label(interval, in: accounting)
+    }
+
+    private func move(_ direction: Int) {
+        guard let interval else { return }
+        anchorDate = direction < 0 ? interval.start.addingTimeInterval(-1) : interval.end
     }
 
     var body: some View {
-        Section("Business reports") {
-            Picker("Reporting period", selection: $period) {
-                Text("Month").tag(ReportPeriod.month)
-                Text("Quarter").tag(ReportPeriod.quarter)
-                Text("Annual").tag(ReportPeriod.year)
-            }
-            if period != .month {
-                Picker("Reporting year", selection: $yearStart) {
-                    Text("April to March").tag(YearStart.april)
-                    Text("January to December").tag(YearStart.january)
+        VStack(alignment: .leading, spacing: 14) {
+            StudioHeader(title: "Reports", subtitle: page == .gst ? "GST worksheets" : periodLabel) {
+                if page != .gst {
+                    Picker("Reporting period", selection: $period) {
+                        Text("Month").tag(ReportPeriod.month)
+                        Text("Quarter").tag(ReportPeriod.quarter)
+                        Text("Year").tag(ReportPeriod.year)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.large)
+                    if page == .totals {
+                        if !codes.isEmpty {
+                            Picker("Currency", selection: Binding(get: { code }, set: { currency = $0 })) {
+                                ForEach(codes, id: \.self) { Text($0).tag($0) }
+                            }.labelsHidden().frame(width: 82).controlSize(.large)
+                        }
+                    }
+                    Button("Preview Summary", action: prepareSummary).buttonStyle(StudioPrimary())
+                        .help("Preview shareable summary for all currencies")
                 }
+            }.padding(.horizontal, -22)
+            ViewThatFits(in: .horizontal) {
+                HStack { pages; Spacer(); dateControls }.fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 10) { pages; dateControls }
             }
-            DatePicker("Date within report period", selection: $anchorDate, displayedComponents: .date)
-            Button("Preview Shareable Summary…", action: prepareSummary)
-            if summaryError {
-                Text("Could not generate a shareable summary. The ledger was not changed.")
-                    .foregroundStyle(.secondary)
-            }
+            if let notice { Text(notice).foregroundStyle(.secondary).textSelection(.enabled) }
+            if page == .gst {
+                Form { GSTReportSection(snapshot: snapshot, month: $gstMonth) }
+                    .studioForm()
+            } else if let query {
+                if page == .totals {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            if let current {
+                                if code.isEmpty {
+                                    ContentUnavailableView("No activity for this period", systemImage: "chart.bar")
+                                } else {
+                                    ReportStudio(data: current, code: code, hasRetainers: !snapshot.retainers.isEmpty)
+                                }
+                            } else if failed {
+                                Text("This report couldn’t be calculated. Check the dates and amounts.")
+                            } else {
+                                ProgressView("Calculating report…")
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Form {
+                        ReportBreakdown(page: page, snapshot: snapshot, period: period, anchor: anchorDate,
+                                        yearStart: fiscalMonth, currency: $currency)
+                            .id(query)
+                    }
+                    .studioForm()
+                }
+            } else { Text("Choose a valid reporting period.") }
         }
+        .padding(.horizontal, 22).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: $summary) { BusinessSummaryPreview(summary: $0) }
+        .task(id: query) {
+            failed = false
+            notice = nil
+            guard let query else { return }
+            let work = Task.detached(priority: .userInitiated) { [snapshot] in
+                try ReportStudioData(snapshot: snapshot, query: query)
+            }
+            do {
+                let value = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                if !Task.isCancelled { data = value }
+            } catch { if !Task.isCancelled { failed = true; data = nil } }
+        }
+    }
+
+    private var pages: some View {
         Picker("Report", selection: $page) {
             ForEach(ReportPage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented)
-        if page == .totals {
-            reportContent
-        } else if let interval = try? period.interval(containing: anchorDate, in: accounting.timeZone,
-                                                      fiscalYearStartMonth: yearStart.month) {
-            Text("\(interval.start.accountingDate(accounting)) through \(interval.end.addingTimeInterval(-1).accountingDate(accounting))")
-            ReportBreakdown(page: page, snapshot: snapshot, period: period, anchor: anchorDate, yearStart: yearStart.month)
-                .id(Query(revision: snapshot.revision, interval: interval, zone: accounting.timeZone))
-        } else {
-            Text("Choose a valid reporting period.")
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
+    @ViewBuilder private var dateControls: some View {
+        if page != .gst {
+            HStack(spacing: 8) {
+                if period != .month {
+                    Picker("Financial year", selection: $fiscalMonth) {
+                        Text("April to March").tag(4)
+                        Text("January to December").tag(1)
+                    }.labelsHidden().fixedSize()
+                }
+                Button("Previous period", systemImage: "chevron.left") { move(-1) }.labelStyle(.iconOnly)
+                DatePicker("Date in period", selection: $anchorDate, displayedComponents: .date).labelsHidden()
+                Button("Next period", systemImage: "chevron.right") { move(1) }.labelStyle(.iconOnly)
+                Button("Today") { anchorDate = .now }
+            }.fixedSize()
         }
     }
 
@@ -63,75 +141,9 @@ struct BusinessReportSection: View {
         do {
             let data = try ShareableBusinessSummary.json(from: snapshot, period: period,
                                                          containing: anchorDate, timeZone: accounting.timeZone,
-                                                         fiscalYearStartMonth: yearStart.month)
+                                                         fiscalYearStartMonth: fiscalMonth)
             summary = BusinessSummaryDocument(data: data)
-            summaryError = false
-        } catch {
-            summaryError = true
-        }
-    }
-
-    @ViewBuilder
-    private var reportContent: some View {
-        if let interval = try? period.interval(containing: anchorDate, in: accounting.timeZone,
-                                                fiscalYearStartMonth: yearStart.month),
-           let report = try? snapshot.reconciledLedger().report(interval) {
-            let start = interval.start.accountingDate(accounting)
-            let last = interval.end.addingTimeInterval(-1).accountingDate(accounting)
-            let cash = report.cashActivity
-            Section {
-                Text("\(start) through \(last)")
-                if report.currencies.isEmpty {
-                    Text("No ledger activity for this period.").foregroundStyle(.secondary)
-                }
-            }
-            ForEach(report.currencies, id: \.self) { currency in
-                CurrencyReportRow(currency: currency, totals: report.invoiceTotals[currency], cash: cash[currency],
-                                  platformFees: report.fees[currency, default: 0],
-                                  pendingProceeds: report.pendingPayouts[currency, default: 0],
-                                  closingMRR: snapshot.retainers.isEmpty ? nil : report.closingMRR[currency, default: 0])
-            }
-            Section {
-                Text("Billed and collected track invoices. Net bank cash is deposits minus recorded expenses, not profit.")
-                if snapshot.retainers.isEmpty {
-                    Text("Closing MRR is unavailable. Select a project and add a retainer to start tracking it.")
-                } else {
-                    Text("Closing MRR is the monthly run rate of active retainers at period close, not a total of receipts.")
-                }
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        } else {
-            Text("The report could not be calculated.").foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct CurrencyReportRow: View {
-    let currency: String
-    let totals: Totals?
-    let cash: CashActivity?
-    let platformFees: Decimal
-    let pendingProceeds: Decimal
-    let closingMRR: Decimal?
-
-    var body: some View {
-        Section {
-            LabeledContent("Billed", value: (totals?.invoiced ?? 0).description)
-            LabeledContent("Collected", value: (totals?.received ?? 0).description)
-            LabeledContent("Outstanding at close", value: (totals?.outstanding ?? 0).description)
-            LabeledContent("Overdue at close", value: (totals?.overdue ?? 0).description)
-            LabeledContent("Platform fees", value: platformFees.description)
-            LabeledContent("Pending platform proceeds at close", value: pendingProceeds.description)
-            LabeledContent("Bank deposits", value: (cash?.bankDeposits ?? 0).description)
-            LabeledContent("Recorded expenses", value: (cash?.expenses ?? 0).description)
-            LabeledContent("Net bank cash", value: (cash?.net ?? 0).description)
-            if let closingMRR {
-                LabeledContent("Closing MRR (per month)", value: closingMRR.description)
-            }
-        } header: {
-            Text(currency)
-        }
-        .monospacedDigit()
+            notice = nil
+        } catch { notice = "Couldn’t generate a shareable summary. The ledger was unchanged." }
     }
 }

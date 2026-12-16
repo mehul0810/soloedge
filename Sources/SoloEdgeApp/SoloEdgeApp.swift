@@ -4,17 +4,95 @@ import SwiftUI
 
 @main
 struct SoloEdgeApp: App {
+    @State private var zone = TimeZone.current
+    @State private var ready = false
+    @State private var studioLight = true
+    @State private var backups = BackupController(temporary: CommandLine.arguments.count > 1)
+    @State private var business = BusinessProfile()
+    @AppStorage("report.startMonth") private var fiscalMonth = 4
+    @State private var demoMonth = 4
+    @State private var active: (LocalProfiles.Profile, LedgerLaunchLocation)?
+    private let demo = CommandLine.arguments.count > 1
+
     var body: some Scene {
         Window("SoloEdge", id: "workspace") {
-            WorkspaceView()
+            if let (profile, location) = active {
+                WorkspaceView(profile: profile, location: location, business: $business, switchProfile: {
+                    ready = false
+                    active = nil
+                }, studioLight: $studioLight, zone: $zone, ready: $ready, fiscalMonth: demo ? $demoMonth : $fiscalMonth)
+                .id(profile)
+                .environment(backups)
+                .task(id: ready) {
+                    guard ready, !demo else { return }
+                    while !Task.isCancelled {
+                        if backups.automatic {
+                            await backups.run(root: profile.root(for: location),
+                                settings: .current(zone: zone, month: fiscalMonth, temporary: false), manual: false)
+                        }
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    }
+                }
+            } else {
+                ProfileHome(testing: demo) { active = ($0, $1) }
+                    .preferredColorScheme(studioLight ? .light : nil)
+            }
         }
-        .defaultSize(width: 1120, height: 760)
+        .defaultSize(width: 1220, height: 790)
+        .commands { WorkspaceCommands() }
+
+        Settings {
+            TabView {
+                VStack(spacing: 0) {
+                    StudioSheetHeader(title: "General", subtitle: "Appearance, accounting dates and financial year")
+                    Form {
+                        Section("Workspace") {
+                            Picker("Appearance", selection: $studioLight) {
+                                Text("Studio light").tag(true)
+                                Text("Follow system").tag(false)
+                            }.pickerStyle(.segmented).fixedSize()
+                            Text("Appearance applies to this session.").font(.callout).foregroundStyle(.secondary)
+                        }
+                        AccountingSettings(zone: $zone, demo: demo)
+                        Section("Reports") {
+                            Picker("Financial year", selection: demo ? $demoMonth : $fiscalMonth) {
+                                Text("April to March").tag(4)
+                                Text("January to December").tag(1)
+                            }
+                        }
+                    }.studioForm()
+                }.tabItem { Label("General", systemImage: "gearshape") }.tag("general")
+                if let (profile, location) = active {
+                    BusinessSettings(profile: profile.title, directory: location.fileURL.deletingLastPathComponent(),
+                                     saved: $business)
+                        .tabItem { Label("Business & Tax", systemImage: "building.2") }.tag("business")
+                    VaultSettings(controller: backups, root: profile.root(for: location), temporary: demo,
+                                  settings: .current(zone: zone, month: demo ? demoMonth : fiscalMonth, temporary: demo))
+                        .tabItem { Label("Backup & Sync", systemImage: "externaldrive") }.tag("backup")
+                }
+            }.id(active?.0).frame(width: 670, height: 580).disabled(!ready)
+                .studioSurface()
+                .preferredColorScheme(studioLight ? .light : nil)
+        }
     }
 }
 
 private struct WorkspaceView: View {
+    let profile: LocalProfiles.Profile
+    let location: LedgerLaunchLocation
+    @Environment(BackupController.self) private var backups
+    @Environment(\.openSettings) private var openSettings
+    @Binding var business: BusinessProfile
+    let switchProfile: () -> Void
+    @State private var confirmingSwitch = false
+    @Binding var studioLight: Bool
     @State private var page = WorkspacePage.overview
     @State private var searching = false
+    @State private var paymentDrafts: [UUID: PaymentEntry] = [:]
+    @State private var invoiceFilter = InvoiceFilter()
+    @AppStorage("invoice.status") private var lastStatus = InvoiceFilter.Status.all
+    @State private var draftProject: UUID?
+    @State private var quickExpense: ExpenseEntry?
     private struct DraftRequest: Identifiable {
         let id = UUID()
         var original: Invoice?
@@ -31,10 +109,12 @@ private struct WorkspaceView: View {
     @State private var month = Date.now
     @State private var currency = ""
     private var focusedInvoice: UUID? { record?.invoice }
-    @State private var zone = TimeZone.current
+    @Binding var zone: TimeZone
+    @Binding var ready: Bool
+    @Binding var fiscalMonth: Int
     private var accounting: Calendar { AccountingCalendar.calendar(in: zone) }
     @State private var model: InvoiceWorkspace?
-    @State private var demoMode = false
+    private var demoMode: Bool { location.isDemo }
     @State private var companyID: UUID?
     @State private var projectID: UUID?
     @State private var companyName = ""
@@ -48,18 +128,9 @@ private struct WorkspaceView: View {
         Group {
             if let snapshot = model?.snapshot {
                 NavigationSplitView {
-                    List(selection: $page) {
-                        sidebar([.overview])
-                        Section("Business") { sidebar([.clients, .projects, .invoices, .retainers]) }
-                        Section("Money") { sidebar([.payments, .payouts, .expenses]) }
-                        Section("Workspace") { sidebar([.reports, .corrections, .transfers, .settings]) }
-                    }
-                    .navigationSplitViewColumnWidth(min: 182, ideal: 205, max: 260)
-                    .safeAreaInset(edge: .bottom) {
-                        Label(demoMode ? "Demo ledger" : "Local ledger", systemImage: "internaldrive")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding()
-                    }
+                    StudioSidebar(page: $page, profile: profile.title, change: { confirmingSwitch = true },
+                                  settings: { openSettings() }, backupWarning: backups.failed ? backups.status : nil)
+                        .navigationSplitViewColumnWidth(min: 200, ideal: 222, max: 285)
                 } detail: {
                     VStack(spacing: 0) {
                         if demoMode {
@@ -73,8 +144,31 @@ private struct WorkspaceView: View {
                                 .background(.orange.opacity(0.14)).accessibilityAddTraits(.isHeader)
                         }
                         if page == .overview {
-                            OverviewView(snapshot: snapshot, navigate: { page = $0 },
-                                         anchor: $month, selection: $currency, openRecord: openRecord)
+                            OverviewView(snapshot: snapshot, navigate: navigate,
+                                         anchor: $month, selection: $currency, openRecord: openRecord,
+                                         fiscalMonth: fiscalMonth, createInvoice: { startInvoice(snapshot) }) { due, end, code in
+                                invoiceFilter = InvoiceFilter(cutoff: .init(due: due, end: end, currency: code))
+                                record = nil
+                                page = .invoices
+                            }
+                        } else if page == .clients || page == .projects {
+                            DirectoryWorkspace(snapshot: snapshot, isClient: page == .clients,
+                                company: $companyID, project: $projectID,
+                                name: page == .clients ? $companyName : $projectName,
+                                add: page == .clients ? addCompany : addProject,
+                                showProjects: { navigate(page == .clients ? .projects : .clients) },
+                                showInvoices: {
+                                    invoiceFilter = InvoiceFilter(project: projectID)
+                                    page = .invoices
+                                }, create: { startInvoice(snapshot) },
+                                showRetainers: { navigate(.retainers) }, open: showInvoice)
+                                .id(page).id(record?.title)
+                        } else if page == .invoices {
+                            InvoiceBrowser(snapshot: snapshot, fiscalMonth: fiscalMonth, filter: $invoiceFilter, focused: focusedInvoice,
+                                           open: showInvoice, close: { record = nil },
+                                           create: { startInvoice(snapshot) }) {
+                                content(snapshot)
+                            }
                         } else {
                             if record?.transaction != nil || record?.expense != nil {
                                 HStack {
@@ -83,25 +177,38 @@ private struct WorkspaceView: View {
                                     Button("Show All") { record = nil }
                                 }.padding(.horizontal).padding(.top, 12)
                             }
-                            Form { content(snapshot) }.formStyle(.grouped)
+                            if page == .expenses || page == .reports {
+                                content(snapshot)
+                            } else {
+                                workspaceHeading(snapshot)
+                                Form { content(snapshot) }.studioForm()
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .padding(.trailing, 10).padding(.bottom, 10)
+                            }
                         }
                     }
-                    .navigationTitle(page.rawValue)
-                    .toolbar {
-                        Button("Search", systemImage: "magnifyingglass") { searching = true }
-                            .keyboardShortcut("f").help("Search all records (⌘F)")
-                        Button("New Invoice", systemImage: "plus") {
-                            if snapshot.companies.isEmpty { page = .clients }
-                            else if projectID == nil { page = .projects }
-                            else { draft = DraftRequest() }
+                    .studioSurface()
+                    .navigationTitle("")
+                    .toolbar(id: "workspace") {
+                        WorkspaceToolbar(actions: actions(snapshot), page: page)
+                        ToolbarItem(id: "appearance") {
+                            Button("Use light appearance", systemImage: studioLight ? "sun.max" : "circle.lefthalf.filled") {
+                                studioLight.toggle()
+                            }.help(studioLight ? "Use system appearance" : "Use light appearance")
+                            .accessibilityLabel(studioLight ? "Use system appearance" : "Use light appearance")
                         }
-                        .labelStyle(.titleAndIcon).keyboardShortcut("n")
-                        .help("Create an invoice draft (⌘N)")
                     }
+                    .focusedSceneValue(\.workspaceActions, draft == nil && correction == nil && quickExpense == nil && !searching ? actions(snapshot) : nil)
                 }
+                .preferredColorScheme(studioLight ? .light : nil)
+                .tint(studioLight ? InvoiceStudio.cobalt : Color.accentColor)
                 .id(recoveredURL)
                 .onChange(of: page) {
                     if record?.page != page { record = nil }
+                    if page != .invoices { invoiceFilter = InvoiceFilter() }
+                    else if focusedInvoice == nil && invoiceFilter.cutoff == nil && invoiceFilter.project == nil {
+                        invoiceFilter.status = lastStatus
+                    }
                 }
                 .onChange(of: companyID) {
                     let projects = snapshot.projects.filter { $0.companyID == companyID }
@@ -124,24 +231,40 @@ private struct WorkspaceView: View {
                         }
                     }, message: message)
                 }
+                .sheet(item: $quickExpense) { item in
+                    ExpenseEditor(entry: item, upgrade: !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat, message: message) { value in
+                        try saveExpense(value)
+                        quickExpense = nil
+                    }
+                }
                 .sheet(item: $draft) { request in
-                    if let projectID {
+                    if let projectID = request.original?.projectID ?? draftProject ?? projectID {
                         draftEditor(snapshot, projectID: projectID, request: request)
                     }
                 }
             } else if let failure {
-                Form {
-                    Section("Could not open the ledger") {
-                        Label(failure, systemImage: "exclamationmark.triangle")
-                        if demoMode { Text("Disposable demo workspace. Recovered copies are temporary.") }
-                    }
-                    if let recovery { backupSection(recovery, canSave: false) }
+                VStack(spacing: 0) {
+                    StudioSheetHeader(title: "Could not open the ledger", subtitle: profile.title)
+                    Form {
+                        Section {
+                            Label(failure, systemImage: "exclamationmark.triangle")
+                            if demoMode { Text("Disposable demo workspace. Recovered copies are temporary.") }
+                        }
+                        Button("Back to Profiles", action: switchProfile).buttonStyle(StudioPrimary())
+                        if let recovery { backupSection(recovery, canSave: false) }
+                    }.studioForm()
                 }
-                .formStyle(.grouped)
+                .studioSurface()
+                .preferredColorScheme(studioLight ? .light : nil)
                 .frame(minWidth: 660, minHeight: 480)
             } else {
                 ProgressView("Opening ledger")
             }
+        }
+        .confirmationDialog("Switch profiles?", isPresented: $confirmingSwitch) {
+            Button("Switch Profile", action: switchProfile)
+        } message: {
+            Text("Saved records will stay in this profile. Unsaved entries will be discarded.")
         }
         .environment(\.calendar, accounting)
         .environment(\.timeZone, zone)
@@ -158,8 +281,53 @@ private struct WorkspaceView: View {
         }
     }
 
+    private func actions(_ snapshot: LedgerSnapshot) -> WorkspaceActions {
+        WorkspaceActions(newInvoice: { startInvoice(snapshot) },
+                         newExpense: { quickExpense = ExpenseEntry() },
+                         search: { searching = true }, navigate: navigate)
+    }
+
+    private func showInvoice(_ invoice: Invoice) {
+        companyID = invoice.companyID
+        projectID = invoice.projectID
+        record = .init(page: .invoices, title: "Invoice", company: invoice.companyID,
+                       project: invoice.projectID, invoice: invoice.id)
+        page = .invoices
+    }
+
+    private func navigate(_ destination: WorkspacePage) {
+        record = nil
+        invoiceFilter = InvoiceFilter()
+        page = destination
+    }
+
+    private func startInvoice(_ snapshot: LedgerSnapshot) {
+        let available = snapshot.projects.filter { companyID == nil || $0.companyID == companyID }
+        guard let project = available.first(where: { $0.id == projectID }) ?? available.first else {
+            navigate(snapshot.companies.isEmpty ? .clients : .projects)
+            return
+        }
+        draftProject = project.id
+        draft = DraftRequest()
+    }
+
+    private func saveExpense(_ item: ExpenseEntry) throws {
+        guard model != nil else { throw BillingError.invalidCorrection }
+        try model?.recordExpense(amount: item.amount, currency: item.currency, date: item.date, memo: item.memo,
+                                 category: item.category, cadence: item.cadence, receipt: item.receipt,
+                                 repeating: item.previous, includedGST: item.includedGST.isEmpty ? nil :
+                                     Money(exactText: item.includedGST, currency: "INR"))
+        if page == .expenses { record = nil }
+    }
+
     private func openRecord(_ result: RecordSearch.Result) {
         searching = false
+        if let project = result.project, result.invoice != nil,
+           model?.snapshot.projects.contains(where: { $0.id == project }) != true {
+            failure = "This older invoice has no linked project. Its totals are available in Reports."
+            return
+        }
+        if result.invoice != nil { invoiceFilter = InvoiceFilter() }
         if let id = result.company { companyID = id }
         if let id = result.project { projectID = id }
         record = result
@@ -170,9 +338,32 @@ private struct WorkspaceView: View {
         correction = CorrectionRequest(entry: entry)
     }
 
-    private func sidebar(_ pages: [WorkspacePage]) -> some View {
-        ForEach(pages, id: \.self) { item in
-            Label(item.rawValue, systemImage: item.symbol).tag(item)
+    @ViewBuilder
+    private func workspaceHeading(_ snapshot: LedgerSnapshot) -> some View {
+        switch page {
+        case .payments:
+            StudioHeader(title: page.rawValue, subtitle: snapshot.receipts.count == 1 ? "1 recorded payment" : snapshot.receipts.count.formatted() + " recorded payments") {
+                Button("Import payments…") { page = .transfers }.controlSize(.large)
+                Button("Record payment") { page = .invoices }
+                    .buttonStyle(StudioPrimary()).help("Select an invoice to record a payment")
+            }
+        case .payouts:
+            StudioHeader(title: page.rawValue, subtitle: "Match platform receipts to bank deposits") {
+                Button("View payments") { page = .payments }.buttonStyle(StudioPrimary())
+            }
+        case .retainers:
+            StudioHeader(title: page.rawValue, subtitle: "Recurring terms and renewals") {
+                Button("View projects") { page = .projects }.controlSize(.large)
+            }
+        case .transfers:
+            StudioHeader(title: page.rawValue, subtitle: "Payment imports and ledger recovery") {
+                Button("Open Settings…") { openSettings() }.buttonStyle(StudioPrimary())
+            }
+        case .corrections:
+            StudioHeader(title: page.rawValue, subtitle: "Corrections, replacements and reversals") {
+                Button("Find a record") { searching = true }.buttonStyle(StudioPrimary())
+            }
+        default: EmptyView()
         }
     }
 
@@ -180,52 +371,10 @@ private struct WorkspaceView: View {
     private func content(_ snapshot: LedgerSnapshot) -> some View {
         switch page {
         case .overview: EmptyView()
-        case .clients:
-            Section("Companies") {
-                Picker("Company", selection: $companyID) {
-                    Text("Select company").tag(nil as UUID?)
-                    ForEach(snapshot.companies) { Text($0.name).tag(Optional($0.id)) }
-                }
-                TextField("New company name", text: $companyName)
-                Button("Add Company", action: addCompany)
-                    .disabled(companyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-
-            Section("Client directory") {
-                ForEach(snapshot.companies) { company in
-                    Button {
-                        companyID = company.id
-                        projectID = snapshot.projects.first { $0.companyID == company.id }?.id
-                        page = .projects
-                    } label: {
-                        Label(company.name, systemImage: "building.2")
-                    }
-                }
-            }
-        case .projects:
-            Section("Client") {
-                Picker("Company", selection: $companyID) {
-                    Text("Select company").tag(nil as UUID?)
-                    ForEach(snapshot.companies) { Text($0.name).tag(Optional($0.id)) }
-                }
-                if snapshot.companies.isEmpty { Button("Add a Client") { page = .clients } }
-            }
-            Section("Projects") {
-                Picker("Project", selection: $projectID) {
-                    Text("Select project").tag(nil as UUID?)
-                    ForEach(snapshot.projects.filter { $0.companyID == companyID }) {
-                        Text($0.name).tag(Optional($0.id))
-                    }
-                }
-                TextField("New project name", text: $projectName)
-                Button("Add Project", action: addProject)
-                    .disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .disabled(companyID == nil)
-            if projectID != nil {
-                Button("View Project Invoices") { page = .invoices }
-            }
-        case .invoices, .retainers:
+        case .clients, .projects: EmptyView()
+        case .invoices:
+            invoiceList(snapshot)
+        case .retainers:
             Section("Client and project") {
                 Picker("Company", selection: $companyID) {
                     Text("Select company").tag(nil as UUID?)
@@ -242,36 +391,24 @@ private struct WorkspaceView: View {
                     Button("Set Up a Project") { page = snapshot.companies.isEmpty ? .clients : .projects }
                 }
             }
-            if page == .invoices {
-                Section("Saved invoices") {
-                    if projectID != nil { Button("New Invoice Draft…") { draft = DraftRequest() } }
-                    invoiceList(snapshot)
-                }
-                hiddenLegacyNotice(snapshot)
-            } else {
-                if let projectID {
-                    RetainerSection(correct: reviewCorrection, apply: { change in
-                        guard model != nil else { throw BillingError.invalidCorrection }
-                        try model?.applyRetainerChange(change)
-                    }, upgrade: !snapshot.requiresBillingFormat, retainers: snapshot.retainers.filter { $0.projectID == projectID }) {
-                        amount, currency, term, start, end in
-                        do {
-                            try model?.addRetainer(projectID: projectID, amountPerTerm: amount, currency: currency,
-                                                   monthsPerTerm: term, startsAt: start, endsAt: end)
-                            return true
-                        } catch {
-                            present(error)
-                            return false
-                        }
+            if let projectID {
+                RetainerSection(correct: reviewCorrection, apply: { change in
+                    guard model != nil else { throw BillingError.invalidCorrection }
+                    try model?.applyRetainerChange(change)
+                }, upgrade: !snapshot.requiresBillingFormat, retainers: snapshot.retainers.filter { $0.projectID == projectID }) {
+                    amount, currency, term, start, end in
+                    do {
+                        try model?.addRetainer(projectID: projectID, amountPerTerm: amount, currency: currency,
+                                               monthsPerTerm: term, startsAt: start, endsAt: end)
+                        return true
+                    } catch {
+                        present(error)
+                        return false
                     }
-                    .id(projectID)
                 }
+                .id(projectID)
             }
         case .payments:
-            Section {
-                Button("Record a Payment on an Invoice") { page = .invoices }
-                Button("Import Payments…") { page = .transfers }
-            }
             ReceiptHistory(correct: reviewCorrection, snapshot: snapshot, selection: record?.transaction)
         case .payouts:
             PlatformSettlementSection(correct: reviewCorrection, snapshot: snapshot, matching: record?.transaction) { source, reference, receipts, amount, currency, date in
@@ -286,17 +423,29 @@ private struct WorkspaceView: View {
                 }
             }
         case .expenses:
-            ExpenseSection(correct: reviewCorrection, snapshot: snapshot, matching: record?.expense, message: message) { item in
-                guard model != nil else { throw BillingError.invalidCorrection }
-                try model?.recordExpense(amount: item.amount, currency: item.currency, date: item.date, memo: item.memo,
-                                         category: item.category, cadence: item.cadence, receipt: item.receipt,
-                                         repeating: item.previous)
-                record = nil
-            }
+            ExpenseSection(correct: reviewCorrection, snapshot: snapshot, matching: record?.expense,
+                           message: message, save: saveExpense, fiscalMonth: fiscalMonth,
+                           addExpense: { quickExpense = ExpenseEntry() })
         case .reports:
-            BusinessReportSection(snapshot: snapshot, anchorDate: $month)
+            BusinessReportSection(snapshot: snapshot, anchorDate: $month, fiscalMonth: $fiscalMonth)
         case .transfers:
-            PaymentImportSection(snapshot: snapshot) { preview, confirmed in
+            Section("Workspace backup") {
+                let file = recoveredURL ?? location.fileURL
+                if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    let used = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .binary)
+                    LabeledContent("Active ledger", value: used + " of 32 MiB")
+                    ProgressView(value: min(1, Double(size) / Double(LedgerFileStore.backupLimitBytes)))
+                        .accessibilityLabel("Ledger storage used")
+                    if size > LedgerFileStore.backupLimitBytes * 4 / 5 {
+                        Text("This ledger is nearly full. Back up now and keep large attachments outside the ledger. Reversing entries retains earlier receipts.")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Text("Choose Backup & Sync in Settings to protect all profiles with an encrypted backup.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if !backups.status.isEmpty { Text(backups.status) }
+            }
+            PaymentImportSection(snapshot: snapshot, ledgerURL: recoveredURL ?? location.fileURL, temporary: location.isDemo || recoveredURL != nil) { preview, confirmed in
                 guard model != nil else { throw PaymentCSVError.stalePreview }
                 return try model?.commitPaymentImport(preview, confirmingPossibleDuplicates: confirmed) ?? 0
             }
@@ -307,44 +456,26 @@ private struct WorkspaceView: View {
                     .foregroundStyle(.secondary)
             }
             CorrectionHistory(corrections: snapshot.corrections, attachments: snapshot.expenseReceipts)
-        case .settings:
-            AccountingSettings(zone: $zone, demo: demoMode)
         }
     }
 
     private func draftEditor(_ snapshot: LedgerSnapshot, projectID: UUID, request: DraftRequest) -> some View {
-        Form {
-            Section("Invoice for") {
-                Text(snapshot.projects.first { $0.id == projectID }?.name ?? "")
-                Text(snapshot.companies.first { $0.id == companyID }?.name ?? "").foregroundStyle(.secondary)
-            }
-            if !snapshot.requiresBillingFormat {
-                Text("Saving uses format 3. Older builds cannot open it. Save a private backup first if you need to return to an older build.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            InvoiceDraftSection(original: request.original, editing: request.editing) { entry, issued, due, details in
-                guard model != nil else { throw InvoiceWorkspaceError.invalidProject }
-                let total: Money
-                let items: [InvoiceLine]
-                switch entry {
-                case let .total(amount, currency):
-                    total = try Money(exactText: amount, currency: currency)
-                    items = []
-                case let .itemized(lines):
-                    total = try InvoiceLine.total(for: lines)
-                    items = lines
-                }
-                let saved = try model?.writeDraft(projectID: projectID, editing: request.editing ? request.original?.id : nil,
-                                                  total: total, lines: items, issued: issued, due: due, details: details)
-                record = .init(page: .invoices, title: "Draft", invoice: saved?.id)
-                draft = nil
-                page = .invoices
-            } showError: { error in
-                draftFailure = message(for: error)
-            }
+        InvoiceDraftSection(snapshot: snapshot, projectID: projectID, original: request.original,
+                            editing: request.editing, defaults: business.invoiceDefaults) { invoice in
+            guard let details = invoice.details,
+                  let saved = try model?.writeDraft(projectID: invoice.projectID, editing: request.editing ? invoice.id : nil,
+                                                    total: invoice.total, lines: invoice.lines, issued: invoice.issued,
+                                                    due: invoice.due, details: details)
+            else { throw InvoiceWorkspaceError.invalidProject }
+            self.projectID = saved.projectID
+            companyID = saved.companyID
+            invoiceFilter = InvoiceFilter()
+            record = .init(page: .invoices, title: "Draft", invoice: saved.id)
+            draft = nil
+            page = .invoices
+        } showError: { error in
+            draftFailure = message(for: error)
         }
-        .formStyle(.grouped)
-        .frame(width: 610, height: 620)
         .interactiveDismissDisabled()
         .alert("Could not save draft", isPresented: Binding(get: { draftFailure != nil },
                                                            set: { if !$0 { draftFailure = nil } })) {
@@ -354,23 +485,35 @@ private struct WorkspaceView: View {
 
     @ViewBuilder
     private func invoiceList(_ snapshot: LedgerSnapshot) -> some View {
-        let invoices = projectID.map { id in snapshot.invoices.filter { $0.projectID == id } } ?? []
-        if invoices.isEmpty {
-            Text(projectID == nil ? "Select a project to see its invoices." : "No invoices for this project.")
-                .foregroundStyle(.secondary)
-        }
-        let grouped = Dictionary(grouping: snapshot.receipts, by: \.invoiceID)
-        let received = snapshot.receipts.reduce(into: [UUID: Decimal]()) {
-            $0[$1.invoiceID, default: 0] += $1.gross.amount
-        }
-        let nextNumber = snapshot.nextInvoiceNumber
-        let ordered = invoices.reversed().sorted { $0.id == focusedInvoice && $1.id != focusedInvoice }
-        ForEach(ordered, id: \.id) { invoice in
-            SavedInvoiceRow(invoice: invoice, focused: focusedInvoice == invoice.id,
-                            receipts: grouped[invoice.id] ?? [], received: received[invoice.id, default: 0],
-                            suggestedNumber: nextNumber,
+        if let invoice = snapshot.invoices.first(where: { $0.id == focusedInvoice }) {
+            let receipts = snapshot.receipts.filter { $0.invoiceID == invoice.id }
+            let received = receipts.reduce(Decimal.zero) { $0 + $1.gross.amount }
+            if invoiceFilter.cutoff != nil {
+                Text("Details show the latest balance, including payments after the selected date.").foregroundStyle(.secondary)
+            }
+            InvoiceSummary(company: snapshot.companies.first { $0.id == invoice.companyID }?.name ?? "Unlinked client",
+                           project: snapshot.projects.first { $0.id == invoice.projectID }?.name ?? "Reporting only",
+                           invoice: invoice, outstanding: invoice.adjustedAmount - received) {
+                exportInvoice(invoice, from: snapshot, final: !invoice.isDraft && invoice.number != nil)
+            }.listRowBackground(Color.clear)
+            if invoice.details?.gst != nil && !invoice.isDraft {
+                Section("GST") {
+                    GSTNoteSection(invoice: invoice, snapshot: snapshot, validate: {
+                        guard let model else { throw LedgerStorageError.staleWorkspace }
+                        try model.requireActiveInvoice(invoice)
+                    }) { note in
+                        guard model != nil else { throw LedgerStorageError.staleWorkspace }
+                        try model?.addGSTNote(invoiceID: invoice.id, note: note)
+                    }.id(invoice.id)
+                }
+            }
+            SavedInvoiceRow(entry: Binding(
+                get: { paymentDrafts[invoice.id] ?? PaymentEntry() },
+                set: { paymentDrafts[invoice.id] = $0 }
+            ), invoice: invoice,
+                            receipts: receipts, received: received,
+                            suggestedNumber: business.nextNumber(in: snapshot),
                             exportPreview: { exportInvoice(invoice, from: snapshot) },
-                            exportFinal: { exportInvoice(invoice, from: snapshot, final: true) },
                             edit: { draft = DraftRequest(original: invoice, editing: true) },
                             duplicate: { draft = DraftRequest(original: invoice) },
                             correct: { reviewCorrection(.invoice(invoice)) }) { number in
@@ -396,21 +539,16 @@ private struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder
-    private func hiddenLegacyNotice(_ snapshot: LedgerSnapshot) -> some View {
-        let projects = Set(snapshot.projects.map(\.id))
-        if snapshot.invoices.contains(where: { !projects.contains($0.projectID) }) {
-            Text("Older invoices without a named project are kept in the ledger but not shown here.")
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private func backupSection(_ library: RecoveryLibrary, canSave: Bool) -> some View {
         LedgerBackupSection(library: library, openCopy: { url in
             let copy = try library.open(url)
             failure = nil
             model = copy
+            ready = true
+            paymentDrafts.removeAll()
             recoveredURL = url
+            invoiceFilter = InvoiceFilter()
+            draftProject = nil
             companyName = ""
             projectName = ""
             currency = ""
@@ -431,19 +569,19 @@ private struct WorkspaceView: View {
 
     private func loadWorkspace() {
         do {
-            let location = try LedgerLaunchLocation.prepare(arguments: Array(CommandLine.arguments.dropFirst()),
-                                                            applicationSupport: {
-                try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                            appropriateFor: nil, create: true)
-            })
             let store = try LedgerFileStore(fileURL: location.fileURL)
-            if !location.isDemo {
-                zone = try AccountingCalendar.resolve(in: .standard, initial: .current)
+            do { business = try BusinessProfile.load(in: location.fileURL.deletingLastPathComponent()) }
+            catch {
+                business = BusinessProfile()
+                failure = "Business settings couldn’t be read. Check Settings before creating invoices."
             }
-            demoMode = location.isDemo
+            if !location.isDemo {
+                zone = try AccountingCalendar.resolve(in: .soloEdgeAccounting, initial: .current)
+            }
             demoDirectory = location.isDemo ? location.fileURL.deletingLastPathComponent() : nil
             recovery = RecoveryLibrary(location: location)
             model = try InvoiceWorkspace(store: store)
+            ready = true
             companyID = model?.snapshot.companies.first?.id
             projectID = model?.snapshot.projects.first(where: { $0.companyID == companyID })?.id
         } catch {
@@ -456,6 +594,7 @@ private struct WorkspaceView: View {
     private func addCompany() {
         do {
             companyID = try model?.addCompany(name: companyName).id
+            projectID = nil
             companyName = ""
         } catch { present(error) }
     }
@@ -494,6 +633,8 @@ private struct WorkspaceView: View {
 
     private func message(for error: any Error) -> String {
         switch error {
+        case let tax as GSTError: tax.localizedDescription
+        case ExpenseError.invalidTax: "Enter the GST included in this INR expense, below its total and with up to two decimals."
         case ExpenseError.invalidReceipt: "Choose a valid PDF, JPEG or PNG receipt."
         case ExpenseError.receiptTooLarge: "Choose a receipt up to 4 MiB."
         case ExpenseError.invalidSchedule, ExpenseError.staleOccurrence: "Review the latest occurrence in Expenses before continuing."
@@ -502,10 +643,10 @@ private struct WorkspaceView: View {
         case BillingError.incompleteInvoice: "Edit the draft and add seller details and payment terms."
         case BillingError.missingReason: "Enter a reason for the correction."
         case BillingError.paymentAttached: "Reverse this invoice’s payments in Payments before voiding it."
-        case BillingError.settledPayment: "Reverse the linked deposit in Platform Payouts before correcting this payment."
+        case BillingError.settledPayment: "Reverse the linked deposit in Payouts before correcting this payment."
         case BillingError.unchanged: "Change at least one value or choose Reverse entry."
-        case BillingError.invalidCorrection: "The record or its history no longer matches. Reopen the ledger and review Corrections."
-        case BillingError.reversedReference: "This reference was reversed. Review Corrections and use a new reference."
+        case BillingError.invalidCorrection: "The record or its history no longer matches. Reopen the ledger and review Activity History."
+        case BillingError.reversedReference: "This reference was reversed. Review Activity History and use a new reference."
         case LedgerError.invalidCurrency: "Enter a valid three-letter currency code, such as INR or USD."
         case LedgerError.invalidMoney: "Use positive decimal amounts without grouping separators. Check that the amounts can be combined exactly."
         case LedgerError.invalidPayment:
@@ -536,29 +677,36 @@ private struct WorkspaceView: View {
     }
 }
 
+struct PaymentEntry {
+    var amount = ""
+    var reference = ""
+    var receivedOn = Date.now
+    var platform = ""
+    var account = ""
+    var platformReference = ""
+    var gross = ""
+    var fee = ""
+    var date = Date.now
+    var invoiceNumber: String?
+}
+
 private struct SavedInvoiceRow: View {
+    @Binding var entry: PaymentEntry
     @Environment(\.calendar) private var accounting
     let invoice: Invoice
-    let focused: Bool
-    @State private var expanded = false
     let receipts: [ClientReceipt]
     let received: Decimal
     let suggestedNumber: String
     let exportPreview: () -> Void
-    let exportFinal: () -> Void
     let edit: () -> Void
     let duplicate: () -> Void
     let correct: () -> Void
     let markIssued: (String) -> Void
-    @State private var number: String?
-    private var proposedNumber: String { number ?? suggestedNumber }
+    private var proposedNumber: String { entry.invoiceNumber ?? suggestedNumber }
     let recordPayment: (String, Date, String) -> Bool
     let recordPlatformReceipt: (String, String, String, String, String, Date) -> Bool
     @State private var confirmIssuing = false
-    @State private var amount = ""
-    @State private var reference = ""
     @State private var confirmPayment = false
-    @State private var receivedOn = Date.now
 
     private func matchesPayment(_ text: String, on date: Date) -> Bool {
         guard let money = try? Money(exactText: text, currency: invoice.total.currency) else { return false }
@@ -566,50 +714,44 @@ private struct SavedInvoiceRow: View {
     }
 
     private func savePayment() {
-        if recordPayment(amount, accounting.startOfDay(for: receivedOn), reference) {
-            amount = ""
-            reference = ""
+        if recordPayment(entry.amount, accounting.startOfDay(for: entry.receivedOn), entry.reference) {
+            entry.amount = ""
+            entry.reference = ""
         }
     }
 
-    private var outstanding: Decimal { invoice.total.amount - received }
+    private var outstanding: Decimal { invoice.adjustedAmount - received }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            let printCalendar = invoice.issuanceZone.flatMap(TimeZone.init(identifier:)).map(AccountingCalendar.calendar(in:)) ?? accounting
-            LabeledContent("Invoice date", value: invoice.issued.accountingDate(printCalendar))
-            LabeledContent("Due date", value: invoice.due.accountingDate(printCalendar))
-            if let zone = invoice.issuanceZone, zone != accounting.timeZone.identifier {
-                Text("Printed dates use " + zone + ". Reports use " + accounting.timeZone.identifier + ".")
-                    .foregroundStyle(.secondary)
-            }
-            if !invoice.isDraft {
-                LabeledContent("Invoice ID") {
-                    Text(invoice.id.uuidString).font(.caption.monospaced()).textSelection(.enabled)
-                }
-            }
-            ForEach(invoice.lines) { line in
-                LabeledContent(line.description, value: "\(line.amount.currency) \(line.amount.decimalText)")
-                    .monospacedDigit()
-            }
-            if let details = invoice.details {
+        if let details = invoice.details {
+            Section("Billing") {
                 if !details.seller.isEmpty { LabeledContent("From", value: details.seller) }
                 if !details.billTo.isEmpty { LabeledContent("Bill to", value: details.billTo) }
                 if !details.terms.isEmpty { LabeledContent("Payment terms", value: details.terms) }
                 if !details.note.isEmpty { LabeledContent("Notes", value: details.note) }
             }
+        }
+        Section(invoice.isDraft ? "Draft actions" : "Document") {
+            if !invoice.isDraft {
+                LabeledContent("Invoice ID") {
+                    Text(invoice.id.uuidString).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
             HStack {
-                Button("Export PDF Preview…", action: exportPreview)
+                if !invoice.isDraft, invoice.number != nil {
+                    Button("Export PDF Preview…", action: exportPreview)
+                }
                 Button("Duplicate…", action: duplicate)
             }
             if invoice.isDraft {
                 HStack {
-                    Button("Edit Draft…", action: edit)
+                    Button("Edit Draft…", action: edit).buttonStyle(.link)
                     Button("Discard Draft…", action: correct)
                 }
                 if invoice.details?.isComplete == true {
-                    TextField("Invoice number", text: Binding(get: { proposedNumber }, set: { number = $0 }))
+                    TextField("Invoice number", text: Binding(get: { proposedNumber }, set: { entry.invoiceNumber = $0 })).textFieldStyle(.roundedBorder)
                     Button("Mark as Issued") { confirmIssuing = true }
+                        .buttonStyle(StudioPrimary())
                         .disabled(proposedNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .confirmationDialog("Issue \(proposedNumber)?", isPresented: $confirmIssuing) {
                             Button("Mark as Issued") { markIssued(proposedNumber) }
@@ -623,46 +765,54 @@ private struct SavedInvoiceRow: View {
             } else {
                 if let number = invoice.number {
                     LabeledContent("Invoice number", value: number)
-                    Button("Export Final PDF…", action: exportFinal).buttonStyle(.borderedProminent)
                 } else {
                     Text("Legacy invoice without a number. Only a preview is available.").foregroundStyle(.secondary)
                 }
                 Button("Void or Replace Invoice…", action: correct)
-                    .disabled(!receipts.isEmpty)
+                    .disabled(!receipts.isEmpty || !invoice.gstNotes.isEmpty)
                 if !receipts.isEmpty {
                     Text("Reverse attached payments in Payments before voiding this invoice.").foregroundStyle(.secondary)
                 }
-                LabeledContent("Received", value: "\(invoice.total.currency) \(received)")
-                LabeledContent("Outstanding", value: "\(invoice.total.currency) \(outstanding)")
+            }
+        }
+        if !invoice.isDraft {
+            Section("Payments") {
+                LabeledContent("Received", value: invoice.total.currency + " " + received.displayAmount)
+                if !receipts.isEmpty {
+                    DisclosureGroup("Payment history (\(receipts.count))") {
+                        ForEach(receipts.sorted { $0.receivedAt > $1.receivedAt }, id: \.reference) { receipt in
+                            LabeledContent(receipt.receivedAt.accountingDate(accounting),
+                                           value: receipt.gross.currency + " " + receipt.gross.amount.displayAmount)
+                            Text(receipt.reference.source.platform + " · " + receipt.reference.externalID)
+                                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                }
+                LabeledContent("Outstanding", value: invoice.total.currency + " " + outstanding.displayAmount)
                 if outstanding > 0 {
-                    TextField("Bank payment amount (\(invoice.total.currency))", text: $amount)
-                    TextField("Bank reference (optional)", text: $reference)
-                    DatePicker("Received date", selection: $receivedOn, displayedComponents: .date)
+                    Text("Bank payment").font(.headline)
+                    HStack {
+                        TextField("Bank payment amount (\(invoice.total.currency))", text: $entry.amount)
+                        Button("Use Balance") { entry.amount = outstanding.description }
+                            .help("Fill the outstanding amount without recording a payment")
+                    }
+                    TextField("Bank reference (optional)", text: $entry.reference)
+                    DatePicker("Received date", selection: $entry.receivedOn, displayedComponents: .date)
                     Button("Record Bank Payment") {
-                        if matchesPayment(amount, on: receivedOn) {
+                        if matchesPayment(entry.amount, on: entry.receivedOn) {
                             confirmPayment = true
                         } else { savePayment() }
                     }
-                    .disabled(amount.isEmpty)
+                    .buttonStyle(StudioPrimary())
+                    .disabled(entry.amount.isEmpty)
                     .confirmationDialog("Another payment has this date and amount. Record a separate payment?",
                                         isPresented: $confirmPayment) {
                         Button("Record Separate Payment", action: savePayment)
                     }
-                    PlatformReceiptForm(currency: invoice.total.currency, isDuplicate: matchesPayment, save: recordPlatformReceipt)
-                }
-            }
-        } label: {
-            LabeledContent {
-                Text("\(invoice.total.currency) \(invoice.total.decimalText)").monospacedDigit()
-            } label: {
-                VStack(alignment: .leading) {
-                    Text(invoice.isDraft ? "Draft" : (invoice.number ?? "Invoice") + (outstanding == 0 ? " · Paid" : " · Issued"))
-                    Text("\(invoice.issued.accountingDate(accounting)) · \(invoice.id.uuidString.prefix(8))")
-                        .font(.caption).foregroundStyle(.secondary)
+                    PlatformReceiptForm(entry: $entry, currency: invoice.total.currency, isDuplicate: matchesPayment, save: recordPlatformReceipt)
                 }
             }
         }
-        .onChange(of: focused, initial: true) { if focused { expanded = true } }
     }
 }
 

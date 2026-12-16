@@ -1,26 +1,26 @@
+import AppKit
 import Foundation
 import LedgerCore
 import SwiftUI
 
-enum WorkspacePage: String, Hashable {
+enum WorkspacePage: String, Hashable, CaseIterable {
     case overview = "Overview", clients = "Clients", projects = "Projects", invoices = "Invoices"
-    case payments = "Payments", payouts = "Platform Payouts", expenses = "Expenses", retainers = "Retainers"
-    case corrections = "Corrections", reports = "Reports", transfers = "Import & Backup", settings = "Settings"
+    case retainers = "Retainers", payments = "Payments", payouts = "Payouts", expenses = "Expenses"
+    case reports = "Reports", corrections = "Activity History", transfers = "Import & Backup"
 
     var symbol: String {
         switch self {
-        case .overview: "square.grid.2x2"
+        case .overview: "house"
         case .clients: "person.2"
-        case .projects: "folder"
+        case .projects: "square.3.layers.3d"
         case .invoices: "doc.text"
-        case .payments: "creditcard"
+        case .payments: "banknote"
         case .payouts: "building.columns"
-        case .expenses: "cart"
+        case .expenses: "creditcard"
         case .retainers: "repeat"
         case .corrections: "clock.arrow.circlepath"
         case .reports: "chart.bar"
         case .transfers: "externaldrive"
-        case .settings: "gearshape"
         }
     }
 }
@@ -46,7 +46,7 @@ struct AccountingSettings: View {
                 .confirmationDialog("Use \(proposed ?? zone.identifier) for accounting?", isPresented: $confirming) {
                     Button("Change Time Zone") {
                         guard let proposed, let newZone = TimeZone(identifier: proposed) else { return }
-                        if !demo { AccountingCalendar.select(newZone, in: .standard) }
+                        if !demo { AccountingCalendar.select(newZone, in: .soloEdgeAccounting) }
                         zone = newZone
                     }
                 } message: {
@@ -61,29 +61,69 @@ struct ReceiptHistory: View {
     @Environment(\.calendar) private var calendar
     let snapshot: LedgerSnapshot
     let selection: TransactionReference?
+    @State private var query = ""
+    @State private var source: PaymentSource.Kind?
 
     var body: some View {
-        Section("Payment history") {
-            if snapshot.receipts.isEmpty { Text("No payments recorded yet.").foregroundStyle(.secondary) }
-            ForEach(snapshot.receipts.filter { selection == nil || $0.reference == selection }.sorted { $0.receivedAt > $1.receivedAt }, id: \.reference) { receipt in
-                DisclosureGroup {
-                    LabeledContent("Account", value: receipt.reference.source.account)
-                    LabeledContent("Reference", value: receipt.reference.externalID)
-                    LabeledContent("Invoice ID", value: receipt.invoiceID.uuidString)
-                    if let payout = snapshot.payouts.first(where: { $0.receiptReferences.contains(receipt.reference) }) {
-                        Text("Reverse payout \(payout.reference.externalID) in Platform Payouts before changing this payment.")
-                    } else {
-                        Button("Correct or Reverse Payment…") { correct(.receipt(receipt)) }
-                    }
-                    if let fee = receipt.fee { LabeledContent("Fee", value: fee.decimalText) }
-                } label: {
-                    LabeledContent {
-                        Text("\(receipt.gross.currency) \(receipt.gross.decimalText)").monospacedDigit()
-                    } label: {
-                        Text(receipt.reference.source.platform)
-                        Text(receipt.receivedAt.accountingDate(calendar))
-                    }
-                }.textSelection(.enabled)
+        let invoices = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { ($0.id, $0) })
+        let companies = Dictionary(uniqueKeysWithValues: snapshot.companies.map { ($0.id, $0.name) })
+        let payouts = Dictionary(uniqueKeysWithValues: snapshot.payouts.flatMap { payout in
+            payout.receiptReferences.map { ($0, payout.reference.externalID) }
+        })
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let records = snapshot.receipts.filter { receipt in
+            if let selection { return receipt.reference == selection }
+            guard source == nil || receipt.reference.source.kind == source else { return false }
+            guard !term.isEmpty else { return true }
+            let invoice = invoices[receipt.invoiceID]
+            let ref = receipt.reference
+            return [invoice.flatMap { companies[$0.companyID] } ?? "", invoice?.number ?? "",
+                    receipt.invoiceID.uuidString, ref.externalID, ref.source.account, ref.source.platform,
+                    receipt.gross.currency, receipt.gross.decimalText, receipt.gross.amount.displayAmount,
+                    payouts[ref] ?? ""].contains { $0.localizedCaseInsensitiveContains(term) }
+        }.sorted { $0.receivedAt > $1.receivedAt }
+        if selection == nil && !snapshot.receipts.isEmpty {
+            Section {
+                HStack(spacing: 12) {
+                    TransactionSearch(prompt: "Find a client, invoice, reference or amount", query: $query)
+                    Picker("Source", selection: $source) {
+                        Text("All").tag(nil as PaymentSource.Kind?)
+                        Text("Bank").tag(Optional(PaymentSource.Kind.directBank))
+                        Text("Platform").tag(Optional(PaymentSource.Kind.intermediary))
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.large)
+                }
+            }
+        }
+        if records.isEmpty {
+            Section("Payment history") {
+                Text(snapshot.receipts.isEmpty ? "Record your first payment from an issued invoice." : "No matching payments.")
+                    .foregroundStyle(.secondary)
+                if !snapshot.receipts.isEmpty && selection == nil {
+                    Button("Clear Filters") { query = ""; source = nil }.buttonStyle(.link)
+                }
+            }
+        } else {
+            TransactionHistory(title: "Payment history", records: records, id: \.reference, match: selection) { receipt in
+                let invoice = invoices[receipt.invoiceID]
+                let client = invoice.flatMap { companies[$0.companyID] } ?? "Unlinked client"
+                let label = invoice?.number ?? String(receipt.invoiceID.uuidString.prefix(8))
+                let status = receipt.reference.source.kind == .directBank ? "Bank deposit" :
+                    payouts[receipt.reference] != nil ? "Matched" : receipt.net == 0 ? "Fully withheld" : "Awaiting payout"
+                return TransactionSummary(date: receipt.receivedAt, title: client, subtitle: label + " · " + receipt.reference.source.platform,
+                                          money: receipt.gross, status: status)
+            } detail: { receipt in
+                LabeledContent("Account", value: receipt.reference.source.account).textSelection(.enabled)
+                LabeledContent("Reference", value: receipt.reference.externalID).textSelection(.enabled)
+                LabeledContent("Invoice ID", value: receipt.invoiceID.uuidString).textSelection(.enabled)
+                if let fee = receipt.fee {
+                    LabeledContent("Fee", value: fee.currency + " " + fee.amount.displayAmount).monospacedDigit()
+                    LabeledContent("Net", value: fee.currency + " " + receipt.net.displayAmount).monospacedDigit().fontWeight(.semibold)
+                }
+                if let payout = payouts[receipt.reference] {
+                    Text("Reverse payout \(payout) in Payouts before changing this payment.").textSelection(.enabled)
+                } else {
+                    Button("Correct or Reverse Payment…") { correct(.receipt(receipt)) }.controlSize(.large)
+                }
             }
         }
     }
@@ -99,33 +139,43 @@ struct RecordSearch: View {
         var transaction: TransactionReference?
         var expense: UUID?
         var keywords = ""
+        var context = ""
     }
 
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var active: Bool
+    @State private var selected = 0
+    @State private var index: [Result] = []
+    @State private var matches: [Result] = []
     @State private var query = ""
     let snapshot: LedgerSnapshot
     let select: (Result) -> Void
 
     private var results: [Result] {
         let clients = Dictionary(uniqueKeysWithValues: snapshot.companies.map { ($0.id, $0.name) })
-        let projects = Dictionary(uniqueKeysWithValues: snapshot.projects.map { ($0.id, $0.name) })
+        let projects = Dictionary(uniqueKeysWithValues: snapshot.projects.map { ($0.id, $0) })
+        let invoices = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { ($0.id, $0) })
         var rows = snapshot.companies.map { Result(page: .clients, title: $0.name, company: $0.id) }
         for p in snapshot.projects {
             rows.append(Result(page: .projects, title: "\(clients[p.companyID] ?? "") · \(p.name)",
                                company: p.companyID, project: p.id))
         }
         for i in snapshot.invoices.reversed() {
-            guard let project = projects[i.projectID] else { continue }
-            let title = "\(i.number ?? (i.isDraft ? "Draft" : "Invoice")) · \(project) · \(i.total.currency) \(i.total.decimalText) · \(i.id.uuidString.prefix(8))"
+            guard let project = projects[i.projectID]?.name else { continue }
+            let title = "\(i.number ?? (i.isDraft ? "Draft" : "Invoice")) · \(i.total.currency) \(i.total.decimalText)"
+            let context = "\(clients[i.companyID] ?? "Client") · \(project) · \(i.id.uuidString.prefix(8))"
+            let keywords = [i.id.uuidString, i.isDraft ? "draft" : "issued", i.details?.billTo ?? ""]
+                + i.lines.map(\.description)
             rows.append(Result(page: .invoices, title: title, company: i.companyID, project: i.projectID,
-                               invoice: i.id, keywords: [clients[i.companyID] ?? "", i.id.uuidString,
-                               i.isDraft ? "draft" : "issued"].joined(separator: " ") + " " +
-                                i.lines.map(\.description).joined(separator: " ")))
+                               invoice: i.id, keywords: keywords.joined(separator: " "), context: context))
         }
         for r in snapshot.receipts {
+            let invoice = invoices[r.invoiceID]
+            let context = [invoice.flatMap { clients[$0.companyID] }, invoice.flatMap { projects[$0.projectID]?.name },
+                           invoice?.number ?? String(r.invoiceID.uuidString.prefix(8))]
+                .compactMap { $0 }.joined(separator: " · ")
+            let keywords = [r.reference.source.account, r.invoiceID.uuidString, invoice?.details?.billTo ?? ""]
             rows.append(Result(page: .payments, title: "\(r.reference.source.platform) · \(r.reference.externalID) · \(r.gross.currency) \(r.gross.decimalText)",
-                               transaction: r.reference, keywords: r.reference.source.account + " " + r.invoiceID.uuidString))
+                               transaction: r.reference, keywords: keywords.joined(separator: " "), context: context))
         }
         for e in snapshot.expenses {
             rows.append(Result(page: .expenses, title: "\(e.memo ?? e.categoryName) · \(e.money.currency) \(e.money.decimalText)", expense: e.id, keywords: e.categoryName))
@@ -134,36 +184,137 @@ struct RecordSearch: View {
             rows.append(Result(page: .payouts, title: "\(p.reference.source.platform) · \(p.reference.externalID) · \(p.bankAmount.currency) \(p.bankAmount.decimalText)", transaction: p.reference))
         }
         for r in snapshot.retainers {
-            guard let id = r.projectID, let project = snapshot.projects.first(where: { $0.id == id }) else { continue }
+            guard let id = r.projectID, let project = projects[id] else { continue }
             rows.append(Result(page: .retainers, title: "\(project.name) · \(r.amountPerTerm.currency) \(r.amountPerTerm.decimalText)",
-                               company: project.companyID, project: id))
+                               company: project.companyID, project: id, context: clients[project.companyID] ?? ""))
         }
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return rows.filter { term.isEmpty || "\($0.page.rawValue) \($0.title) \($0.keywords)".localizedCaseInsensitiveContains(term) }
+        for i in rows.indices {
+            let row = rows[i]
+            rows[i].keywords = [row.page.rawValue, row.title, row.context, row.keywords].joined(separator: " ")
+        }
+        return rows
+    }
+
+    private func filter(_ text: String) {
+        query = text
+        selected = 0
+        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        matches = term.isEmpty ? index : index.filter { row in
+            row.keywords.localizedCaseInsensitiveContains(term)
+        }
     }
 
     var body: some View {
-        let matches = results
-        VStack {
-            HStack {
-                TextField("Search clients, projects, references or amounts", text: $query)
-                    .textFieldStyle(.roundedBorder).focused($active)
-                    .onSubmit { if let first = matches.first { select(first) } }
+        VStack(spacing: 0) {
+            StudioSheetHeader(title: "Search records", subtitle: "Clients, projects, invoices and transactions")
+            HStack(spacing: 12) {
+                SearchField(change: filter, move: { offset in
+                    selected = max(0, min(matches.count - 1, selected + offset))
+                }, open: {
+                    if matches.indices.contains(selected) { select(matches[selected]) }
+                })
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-            }.padding([.top, .horizontal])
-            List(matches.indices, id: \.self) { index in
-                let row = matches[index]
-                Button { select(row) } label: {
-                    HStack {
-                        Label(row.title, systemImage: row.page.symbol).lineLimit(2)
-                        Spacer()
-                        Text(row.page.rawValue).foregroundStyle(.secondary)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
+            }.padding(.horizontal, 20).padding(.vertical, 14)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(matches.indices, id: \.self) { position in
+                            resultRow(matches[position], highlighted: position == selected)
+                                .id(position)
+                        }
+                    }.padding(8)
+                }
+                .onChange(of: selected) { proxy.scrollTo(selected) }
+                .onChange(of: query) { if !matches.isEmpty { proxy.scrollTo(0, anchor: .top) } }
+                .overlay {
+                    if index.isEmpty {
+                        ContentUnavailableView("No records yet", systemImage: "tray",
+                                               description: Text("Add a client or record an expense to get started."))
+                    } else if matches.isEmpty {
+                        ContentUnavailableView("No matching records", systemImage: "magnifyingglass",
+                                               description: Text("Try a client, invoice number, payment reference or amount."))
+                    }
+                }
             }
-            .overlay { if matches.isEmpty { ContentUnavailableView.search(text: query) } }
+            .background(InvoiceStudio.paper)
+            HStack {
+                Text(matches.count == 1 ? "1 result" : "\(matches.count) results")
+                Spacer()
+                Text("↑ ↓ Select     ↩ Open     Esc Close")
+            }.font(.callout).foregroundStyle(.secondary).studioFooter()
         }
-        .frame(width: 600, height: 400)
-        .onAppear { active = true }
+        .frame(width: 640, height: 490).studioSurface()
+        .onAppear {
+            index = results
+            filter(query)
+        }
+    }
+
+    private func resultRow(_ row: Result, highlighted: Bool) -> some View {
+        Button { select(row) } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    if !row.context.isEmpty {
+                        Text(row.context).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+                Text(row.page.rawValue).font(.callout).foregroundStyle(.secondary)
+                Image(systemName: "return").opacity(highlighted ? 1 : 0).accessibilityHidden(true)
+            }
+            .padding(10)
+            .background(Color.accentColor.opacity(highlighted ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+    }
+
+    // Keep the insertion point in the field while routing navigation commands to the results.
+    private struct SearchField: NSViewRepresentable {
+        let change: (String) -> Void
+        let move: (Int) -> Void
+        let open: () -> Void
+
+        func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+        func makeNSView(context: Context) -> NSSearchField {
+            let field = NSSearchField()
+            field.controlSize = .large
+            field.font = .systemFont(ofSize: 15)
+            field.delegate = context.coordinator
+            field.placeholderString = "Search clients, invoice numbers, references or amounts"
+            field.setAccessibilityLabel("Search all records")
+            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+            return field
+        }
+
+        func updateNSView(_ field: NSSearchField, context: Context) {
+            context.coordinator.actions = self
+        }
+
+        @MainActor final class Coordinator: NSObject, NSSearchFieldDelegate {
+            var actions: SearchField
+            init(_ actions: SearchField) { self.actions = actions }
+
+            func controlTextDidChange(_ notification: Notification) {
+                guard let field = notification.object as? NSSearchField else { return }
+                actions.change(field.stringValue)
+            }
+
+            func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+                guard !textView.hasMarkedText() else { return false }
+                switch command {
+                case #selector(NSResponder.moveDown(_:)): actions.move(1)
+                case #selector(NSResponder.moveUp(_:)): actions.move(-1)
+                case #selector(NSResponder.insertNewline(_:)): actions.open()
+                default: return false
+                }
+                return true
+            }
+        }
     }
 }

@@ -74,6 +74,7 @@ struct CorrectionEditor: View {
         var currency: String
         var date: Date
         var memo = ""
+        var includedGST = ""
         var category: ExpenseCategory?
         var schedule: ExpenseSchedule?
         var file: ExpenseReceipt?
@@ -93,6 +94,7 @@ struct CorrectionEditor: View {
             case .receipt(let receipt): fee = receipt.fee?.decimalText ?? ""
             case .expense(let expense):
                 memo = expense.memo ?? ""
+                includedGST = expense.includedGST?.decimalText ?? ""
                 category = expense.category
                 schedule = expense.schedule
                 file = snapshot.expenseReceipts.first { $0.id == expense.receiptID }
@@ -165,9 +167,11 @@ struct CorrectionEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            StudioSheetHeader(title: "Correct " + original.recordName.lowercased(),
+                              subtitle: "Review the original record before making changes.")
             Form {
                 Section("Original \(original.recordName.lowercased())") {
-                    Text(original.summary(in: calendar)).textSelection(.enabled)
+                    Text(original.summary(in: calendar)).font(.headline).monospacedDigit().textSelection(.enabled)
                 }
                 Section("Correction") {
                     if case .invoice(let invoice) = original {
@@ -187,8 +191,10 @@ struct CorrectionEditor: View {
                     }
                     TextField("Reason for correction", text: $fields.reason, axis: .vertical).lineLimit(2...5)
                 }
-                Section {
-                    if !snapshot.requiresExpenseFormat && !fields.reverse && (fields.category != nil || fields.file != nil) {
+                Section("Before you confirm") {
+                    if !fields.reverse && !fields.includedGST.isEmpty && !snapshot.requiresGSTFormat {
+                        Text("Saving included GST requires format 5. Keep a backup for older builds.")
+                    } else if !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat && !fields.reverse && (fields.category != nil || fields.file != nil) {
                         Text("This upgrades the ledger to format 4. Save a private backup first if you need an older build.")
                     } else if !snapshot.requiresBillingFormat {
                         Text("This saves in format 3. Older builds cannot open it. Save a private backup first if you may need to roll back.")
@@ -198,8 +204,7 @@ struct CorrectionEditor: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .formStyle(.grouped)
-            Divider()
+            .studioForm()
             HStack {
                 Spacer()
                 Button("Cancel") {
@@ -216,6 +221,7 @@ struct CorrectionEditor: View {
                         confirming = true
                     } catch { failure = message(error) }
                 }
+                .buttonStyle(StudioPrimary())
                 .keyboardShortcut(.defaultAction)
                 .disabled(fields.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .confirmationDialog("\(action)?", isPresented: $confirming) {
@@ -231,9 +237,10 @@ struct CorrectionEditor: View {
                 } message: {
                     Text(duplicateWarning + (proposed.map { "Replacement · " + $0.summary(in: calendar) + "\n\n" } ?? "") + impact)
                 }
-            }.padding()
+            }.studioFooter()
         }
-        .frame(width: 560, height: 580)
+        .studioSurface()
+        .frame(minWidth: 540, idealWidth: 590, minHeight: 440, idealHeight: 630)
         .interactiveDismissDisabled()
         .alert("Could not save correction", isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } }
@@ -256,6 +263,9 @@ struct CorrectionEditor: View {
         switch original {
         case .expense(let expense):
             CategoryPicker(category: $fields.category)
+            if fields.currency.uppercased() == "INR" || !fields.includedGST.isEmpty {
+                TextField("GST included in total (optional INR)", text: $fields.includedGST)
+            }
             if fields.schedule != nil && snapshot.latestRecurringExpenses.contains(expense) {
                 Toggle("Continue schedule", isOn: Binding(get: { fields.schedule?.stopped == false },
                                                            set: { fields.schedule?.stopped = !$0 }))
@@ -305,8 +315,9 @@ struct CorrectionEditor: View {
                                       bankAmount: money, depositedAt: date))
         case .expense(let old):
             let memo = fields.memo.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .expense(Expense(id: old.id, money: money, date: date, memo: memo.isEmpty ? nil : memo,
-                                    category: fields.category, schedule: fields.schedule, receiptID: fields.file?.id))
+            return .expense(try Expense(id: old.id, money: money, date: date, memo: memo.isEmpty ? nil : memo,
+                                    category: fields.category, schedule: fields.schedule, receiptID: fields.file?.id,
+                                    includedGST: fields.includedGST.isEmpty ? nil : Money(exactText: fields.includedGST, currency: "INR")))
         case .retainer(let old):
             let end = fields.end == old.endsAt ? fields.end : calendar.startOfDay(for: fields.end)
             return .retainer(try Retainer(id: old.id, amountPerTerm: money, monthsPerTerm: fields.months,
@@ -338,7 +349,11 @@ struct CorrectionHistory: View {
                     }
                     Text("Reason · " + change.reason)
                 } label: {
-                    LabeledContent(title(change), value: change.date.accountingDate(calendar))
+                    HStack {
+                        Text(title(change)).fontWeight(.semibold)
+                        Spacer()
+                        Text(change.date.accountingDate(calendar)).monospacedDigit().foregroundStyle(.secondary)
+                    }.padding(.vertical, 4)
                 }
             }
         }

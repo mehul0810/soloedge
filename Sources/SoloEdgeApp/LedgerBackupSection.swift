@@ -28,10 +28,10 @@ struct LedgerBackupSection: View {
             Text("A complete backup contains client and financial records, receipt files and prior corrections in readable JSON. It is not encrypted. Choose a private local location and do not share it as an AI summary.")
                 .foregroundStyle(.secondary)
                 .font(.footnote)
-            Button("Save New Private Backup…", action: saveBackup)
-                .disabled(!canSave)
-            Button("Preview Backup File…") { choosingBackup = true }
-            Button("Browse Backup History…", action: browse)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { backupActions }
+                VStack(alignment: .leading, spacing: 10) { backupActions }
+            }.controlSize(.large)
             if busy { ProgressView("Checking private files…") }
             if let notice { Text(notice).textSelection(.enabled) }
             if let folder {
@@ -76,6 +76,13 @@ struct LedgerBackupSection: View {
         }
     }
 
+    @ViewBuilder
+    private var backupActions: some View {
+        Button("Save New Private Backup…", action: saveBackup).disabled(!canSave)
+        Button("Preview Backup File…") { choosingBackup = true }
+        Button("Browse Backup History…", action: browse)
+    }
+
     private func refresh() {
         do { copies = try library.copies() }
         catch { copies = []; notice = "Could not list recovered copies." }
@@ -84,12 +91,12 @@ struct LedgerBackupSection: View {
     private func row(_ item: BackupCandidate, action: String, perform: @escaping () -> Void) -> some View {
         HStack {
             VStack(alignment: .leading) {
-                Text(item.url.lastPathComponent).textSelection(.enabled)
-                Text("Modified \(item.modified.formatted()) · \(item.size.formatted()) bytes").foregroundStyle(.secondary)
+                Text(item.url.lastPathComponent).fontWeight(.semibold).textSelection(.enabled)
+                Text("Modified \(item.modified.formatted()) · \(item.size.formatted()) bytes").font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(action, action: perform)
-        }
+            Button(action, action: perform).controlSize(.large)
+        }.padding(.vertical, 4)
     }
 
     private func browse() {
@@ -142,56 +149,65 @@ struct LedgerBackupSection: View {
 
     private func previewSheet(_ backup: LedgerBackupPreview) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Review Private Backup").font(.title2)
-            if let source { Text(source.lastPathComponent).textSelection(.enabled) }
-            Text("Format \(backup.version). Record consistency checked; this does not verify who created the backup.")
-                .foregroundStyle(.secondary)
-            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
-                count("Companies", backup.companies)
-                count("Projects", backup.projects)
-                count("Invoices", backup.invoices)
-                count("Receipts", backup.receipts)
-                count("Payouts", backup.payouts)
-                count("Expenses", backup.expenses)
-                count("Attached receipts", backup.expenseReceipts)
-                count("Retainers", backup.retainers)
-                count("Corrections", backup.corrections)
-            }
-            Text("Recover a separate, unencrypted copy in the launch folder. Open it under Recovered workspaces. Existing ledgers stay untouched.")
-                .foregroundStyle(.secondary)
-            HStack {
-                Button("Close") { reviewing = false }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Recover Separate Copy") {
-                    do {
-                        let url = try library.recover(backup)
-                        notice = "Recovered \(url.lastPathComponent). Open it under Recovered workspaces."
-                        refresh()
-                    } catch {
-                        notice = "Could not create a separate copy. Check free space and folder permissions. Existing files were not replaced."
+            StudioSheetHeader(title: "Review private backup", subtitle: "Format \(backup.version) · Unencrypted ledger")
+            VStack(alignment: .leading, spacing: 12) {
+                if let source {
+                    Text(source.lastPathComponent).font(.headline).lineLimit(2).truncationMode(.middle)
+                        .textSelection(.enabled).help(source.lastPathComponent)
+                }
+                Text("Records passed consistency checks. Verify who created this file before continuing.")
+                    .foregroundStyle(.secondary)
+                Divider()
+                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+                    count("Companies", backup.companies)
+                    count("Projects", backup.projects)
+                    count("Invoices", backup.invoices)
+                    count("Receipts", backup.receipts)
+                    count("Payouts", backup.payouts)
+                    count("Expenses", backup.expenses)
+                    count("Attached receipts", backup.expenseReceipts)
+                    count("Retainers", backup.retainers)
+                    count("Corrections", backup.corrections)
+                }
+                Divider()
+                Text("Recover a separate, unencrypted copy in the launch folder. Open it under Recovered workspaces. Existing ledgers stay untouched.")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Close") { reviewing = false }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("Recover Separate Copy") {
+                        do {
+                            let url = try library.recover(backup)
+                            notice = "Recovered \(url.lastPathComponent). Open it under Recovered workspaces."
+                            refresh()
+                        } catch {
+                            notice = "Could not create a separate copy. Check free space and folder permissions. Existing files were not replaced."
+                        }
+                        reviewing = false
                     }
-                    reviewing = false
-                }
-                if canRestore { Button("Restore to New Ledger") {
-                    do {
-                        try restore(backup)
-                        notice = "Backup restored to the new ledger."
-                    } catch {
-                        notice = "Could not restore to a new ledger. Existing files were not overwritten."
+                    .buttonStyle(StudioPrimary())
+                    if canRestore {
+                        Button("Restore to New Ledger") {
+                            do {
+                                try restore(backup)
+                                notice = "Backup restored to the new ledger."
+                            } catch {
+                                notice = "Could not restore to a new ledger. Existing files were not overwritten."
+                            }
+                            reviewing = false
+                        }
                     }
-                    reviewing = false
                 }
-                }
-            }
+            }.padding(.horizontal, 24).padding(.bottom, 20)
         }
-        .padding()
-        .frame(minWidth: 520)
+        .frame(width: 620)
+        .studioSurface()
     }
 
     private func count(_ title: String, _ value: Int) -> some View {
         GridRow {
-            Text(title)
-            Text(value.formatted()).monospacedDigit()
+            Text(title).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            Text(value.formatted()).monospacedDigit().fontWeight(.semibold).frame(minWidth: 72, alignment: .trailing)
         }
     }
 

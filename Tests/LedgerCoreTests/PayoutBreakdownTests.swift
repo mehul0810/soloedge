@@ -33,3 +33,23 @@ import Testing
         #expect(throws: ReconciliationError.invalidPayout) { try PayoutBreakdown(receipts: incompatible) }
     }
 }
+
+@Test func payoutSuggestionsAreCurrencySpecificAndRejectAmbiguity() throws {
+    let source = try PaymentSource(platform: "Example", account: "One", kind: .intermediary)
+    let day = Date(timeIntervalSince1970: 86400)
+    let calendar = AccountingCalendar.calendar(in: .gmt)
+    func item(_ id: String, _ net: Decimal, offset: Double = 0) throws -> ClientReceipt {
+        try ClientReceipt(reference: TransactionReference(source: source, externalID: id), invoiceID: UUID(),
+                          gross: Money(net + 1, "USD"), fee: Money(1, "USD"), receivedAt: day + offset)
+    }
+    let a = try item("A", 10), b = try item("B", 20), c = try item("C", 40)
+    func pick(_ list: [ClientReceipt], _ amount: Decimal, code: String = "USD") throws -> Set<TransactionReference>? {
+        try PayoutBreakdown.suggestion(pending: list, deposit: Money(amount, code), on: day, calendar: calendar)
+    }
+    #expect(try pick([a, b, c], 30) == [a.reference, b.reference])
+    #expect(try pick([a, b, c], 70) == [a.reference, b.reference, c.reference])
+    #expect(try pick([a, b, c], 30, code: "INR") == nil)
+    #expect(try pick([a, b, item("D", 30)], 30) == nil)
+    #expect(try pick([a, b, item("D", 30, offset: 86400)], 30) == [a.reference, b.reference])
+    #expect(try pick([a, b, item("E", 10)], 30) == nil)
+}

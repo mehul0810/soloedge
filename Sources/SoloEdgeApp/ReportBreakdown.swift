@@ -3,7 +3,7 @@ import LedgerCore
 import SwiftUI
 
 enum ReportPage: String, CaseIterable {
-    case totals = "Summary", aging = "Overdue aging", clients = "Clients", trends = "Monthly cash flow"
+    case totals = "Summary", aging = "Overdue aging", clients = "Clients", trends = "Monthly cash flow", gst = "GST"
 }
 
 struct ReportBreakdown: View {
@@ -13,7 +13,7 @@ struct ReportBreakdown: View {
     let anchor: Date
     let yearStart: Int
     @Environment(\.calendar) private var calendar
-    @State private var currency = ""
+    @Binding var currency: String
     @State private var result: [String: ReportInsights]?
     @State private var failed = false
     @State private var filter = ""
@@ -34,7 +34,7 @@ struct ReportBreakdown: View {
                     case .aging: aging(row)
                     case .clients: clients(row)
                     case .trends: trends(row)
-                    case .totals: EmptyView()
+                    case .totals, .gst: EmptyView()
                     }
                 } else {
                     Text("No invoice balances or activity in the last 12 months of this report.").foregroundStyle(.secondary)
@@ -71,7 +71,7 @@ struct ReportBreakdown: View {
                         DisclosureGroup {
                             ForEach(items.prefix(limit)) { item in
                                 LabeledContent {
-                                    Text(item.amount.description).monospacedDigit()
+                                    Text(item.amount.displayAmount).monospacedDigit()
                                 } label: {
                                     Text(item.client + " · " + item.number).textSelection(.enabled)
                                     Text("Due \(item.due.accountingDate(calendar)) · \(item.days) \(item.days == 1 ? "day" : "days") overdue")
@@ -80,7 +80,7 @@ struct ReportBreakdown: View {
                             more(items.count)
                         } label: {
                             LabeledContent("\(band.rawValue) · \(items.count) \(items.count == 1 ? "invoice" : "invoices")",
-                                           value: row.balances[band, default: 0].description)
+                                           value: row.balances[band, default: 0].displayAmount)
                         }
                     }
                 }
@@ -107,9 +107,9 @@ struct ReportBreakdown: View {
                     ForEach(matches.prefix(limit)) { client in
                         GridRow {
                             Text(client.name).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(client.billed.description)
-                            Text(client.collected.description)
-                            Text(client.outstanding.description)
+                            Text(client.billed.displayAmount)
+                            Text(client.collected.displayAmount)
+                            Text(client.outstanding.displayAmount)
                         }
                     }
                 }.monospacedDigit().textSelection(.enabled)
@@ -133,9 +133,9 @@ struct ReportBreakdown: View {
             Chart {
                 ForEach(row.months) { flow in
                     BarMark(x: .value("Month", title(flow.id)), y: .value("Net cash", flow.net))
-                        .foregroundStyle(flow.net < 0 ? Color.orange : Color.teal)
+                        .foregroundStyle(flow.net < 0 ? Color.orange : Color(red: 0.10, green: 0.32, blue: 0.91))
                         .accessibilityLabel(title(flow.id))
-                        .accessibilityValue(flow.net.description)
+                        .accessibilityValue(flow.net.displayAmount)
                 }
                 RuleMark(y: .value("Zero", 0)).foregroundStyle(.secondary)
             }
@@ -156,11 +156,11 @@ struct ReportBreakdown: View {
                     ForEach(row.months.reversed()) { flow in
                         GridRow {
                             Text(title(flow.id))
-                            Text(flow.billed.description)
-                            Text(flow.collected.description)
-                            Text(flow.deposits.description)
-                            Text(flow.expenses.description)
-                            Text(flow.net.description)
+                            Text(flow.billed.displayAmount)
+                            Text(flow.collected.displayAmount)
+                            Text(flow.deposits.displayAmount)
+                            Text(flow.expenses.displayAmount)
+                            Text(flow.net.displayAmount)
                         }
                     }
                 }.monospacedDigit().textSelection(.enabled).padding(.bottom, 6)

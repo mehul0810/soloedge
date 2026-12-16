@@ -19,8 +19,12 @@ public enum InvoicePDF {
         try document(invoiceID, in: snapshot, timeZone: timeZone, preview: false)
     }
 
+    public static func renderNote(invoiceID: UUID, note: GSTNote, in snapshot: LedgerSnapshot, timeZone: TimeZone) throws -> Data {
+        try document(invoiceID, in: snapshot, timeZone: timeZone, preview: false, note: note)
+    }
+
     private static func document(_ id: UUID, in snapshot: LedgerSnapshot, timeZone: TimeZone,
-                                 preview: Bool) throws -> Data {
+                                 preview: Bool, note: GSTNote? = nil) throws -> Data {
         guard let invoice = snapshot.invoices.first(where: { $0.id == id }) else {
             throw InvoicePDFError.invoiceNotFound
         }
@@ -33,6 +37,7 @@ public enum InvoicePDF {
             throw InvoicePDFError.incompleteInvoice
         }
 
+        if let note, !invoice.gstNotes.contains(note) { throw GSTError.adjustment }
         let dates = DateFormatter()
         dates.locale = Locale(identifier: "en_US_POSIX")
         dates.calendar = Calendar(identifier: .gregorian)
@@ -40,7 +45,9 @@ public enum InvoicePDF {
         dates.dateFormat = "yyyy-MM-dd"
         let issueDate = dates.string(from: invoice.issued)
         let dueDate = dates.string(from: invoice.due)
+        if let note { dates.timeZone = TimeZone(identifier: note.issuanceZone) }
         let total = "\(invoice.total.currency) \(invoice.total.decimalText)"
+        let logo = try invoice.details?.logo.map(InvoiceLogo.image)
         let content = NSMutableAttributedString(string: "")
         func field(_ label: String, _ value: String, prominent: Bool = false) {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,18 +57,49 @@ public enum InvoicePDF {
         }
 
         // Keep the complete public reference on every page, including long custom numbers.
-        let reference = makeLine(number, size: 14, bold: true)
+        let reference = makeLine(note?.number ?? number, size: 14, bold: true)
         let width = CGFloat(CTLineGetTypographicBounds(reference, nil, nil, nil))
         let scale = width > 245 ? 245 / width : 1
         field("From", invoice.details?.seller ?? "")
         field("Bill to", [company.name, invoice.details?.billTo ?? ""].joined(separator: "\n"))
         field("Project", project.name)
-        for (index, line) in invoice.lines.enumerated() {
-            field("Line \(index + 1)   ·   \(line.amount.currency) \(line.amount.decimalText)", line.description)
+        if let note {
+            field("Original invoice", "\(number) · \(issueDate)")
+            field("Reason", note.reason)
+        } else {
+            for (index, line) in invoice.lines.enumerated() {
+                field("Line \(index + 1)   ·   \(line.amount.currency) \(line.amount.decimalText)", line.description)
+            }
         }
-        field("Invoice total", total, prominent: true)
-        field("Payment terms", invoice.details?.terms ?? "")
-        field("Notes", invoice.details?.note ?? "")
+        if let gst = invoice.details?.gst {
+            let base = try note?.subtotal ?? InvoiceLine.total(for: invoice.lines)
+            let charges = try gst.calculate(base)
+            field("Supplier GSTIN", gst.supplier)
+            field("Recipient GSTIN", gst.recipient)
+            field(gst.isExport ? "Destination" : "Place of supply", [gst.placeCode, gst.place].joined(separator: " "))
+            field("SAC", gst.sac)
+            field("Reverse charge", gst.mode == .reverse ? "Yes" : "No")
+            if gst.mode == .lut {
+                field("Supply meant for export under letter of undertaking without payment of integrated tax", gst.lut)
+            } else if gst.mode == .export {
+                field("Export", "Supply meant for export on payment of integrated tax")
+            }
+            field(gst.mode == .exempt ? "Exempt value" : "Service value", "\(base.currency) \(base.decimalText)")
+            if gst.hasRate {
+                if gst.split, let rate = Decimal(string: gst.rate, locale: Locale(identifier: "en_US_POSIX")) {
+                    field("CGST \(rate / 2)%", "INR \(charges.central)")
+                    field((gst.unionTerritory ? "UTGST " : "SGST ") + "\(rate / 2)%", "INR \(charges.state + charges.territory)")
+                } else {
+                    field("IGST \(gst.rate)%", "INR \(charges.integrated)")
+                }
+            }
+            if let note { field(note.kind.rawValue + " total", "\(base.currency) \(charges.gross)", prominent: true) }
+        }
+        if note == nil {
+            field("Invoice total", total, prominent: true)
+            field("Payment terms", invoice.details?.terms ?? "")
+            field("Notes", invoice.details?.note ?? "")
+        }
         if preview {
             field("SoloEdge record reference", invoice.id.uuidString)
         }
@@ -90,7 +128,7 @@ public enum InvoicePDF {
             let right = paper.width - 48
             pdf.setFillColor(accent)
             pdf.fill(CGRect(x: 48, y: top - 38, width: 40, height: 4))
-            draw(makeLine(preview ? "Invoice preview" : "Invoice", size: 25, bold: true),
+            draw(makeLine(preview ? "Invoice preview" : note?.kind.rawValue ?? invoice.details?.gst?.title ?? "Invoice", size: 25, bold: true),
                  at: CGPoint(x: 48, y: top - 72), in: pdf)
             if !number.isEmpty {
                 pdf.saveGState()
@@ -99,9 +137,14 @@ public enum InvoicePDF {
                 draw(reference, at: CGPoint(x: -width, y: 0), in: pdf)
                 pdf.restoreGState()
             }
+            if let logo {
+                let ratio = min(105 / CGFloat(logo.width), 36 / CGFloat(logo.height))
+                let w = ratio * CGFloat(logo.width), h = ratio * CGFloat(logo.height)
+                pdf.draw(logo, in: CGRect(x: right - w, y: top - 121, width: w, height: h))
+            }
             let caption = preview
                 ? (invoice.isDraft ? "DRAFT — NOT ISSUED" : "RECORDED AS ISSUED — PREVIEW COPY")
-                : "Payment due   \(dueDate)"
+                : note.map { "\($0.kind.rawValue) date   \(dates.string(from: $0.date))" } ?? "Payment due   \(dueDate)"
             draw(makeLine(caption, size: 11, bold: true, color: accent),
                  at: CGPoint(x: 48, y: top - 98), in: pdf)
             let timeline = preview ? "Invoice date   \(issueDate)      Due date   \(dueDate)" : "Invoice date   \(issueDate)"

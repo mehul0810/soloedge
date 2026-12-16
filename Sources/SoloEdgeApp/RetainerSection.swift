@@ -16,6 +16,8 @@ struct RetainerSection: View {
         let renewing: Bool
     }
     @State private var action: Action?
+    @State private var creating = false
+    @State private var status: Retainer.Status?
     @State private var amount = ""
     @State private var currency = "INR"
     @State private var months = 1
@@ -24,29 +26,52 @@ struct RetainerSection: View {
     @State private var endsAt = Date.now
 
     var body: some View {
-        Section("Project retainers") {
-            Text("Retainers track recurring run rate only. They do not create invoices or collect payments.")
-                .foregroundStyle(.secondary)
-            TextField("Amount per term", text: $amount)
-            TextField("Retainer currency code", text: $currency)
-            Picker("Term length", selection: $months) {
-                Text("Monthly").tag(1)
-                Text("Quarterly").tag(3)
-                Text("Annually").tag(12)
-            }
-            DatePicker("Starts on", selection: $startsAt, displayedComponents: .date)
-            Toggle("Set an end date", isOn: $hasEnd)
-            if hasEnd {
-                DatePicker("First inactive date", selection: $endsAt, displayedComponents: .date)
-            }
-            Button("Add Retainer") {
-                let calendar = accounting
-                if save(amount, currency, months, calendar.startOfDay(for: startsAt),
-                        hasEnd ? calendar.startOfDay(for: endsAt) : nil) {
-                    amount = ""
+        if !retainers.isEmpty {
+            Section {
+                HStack {
+                    Picker("Terms", selection: $status) {
+                        Text("All").tag(nil as Retainer.Status?)
+                        Text("Active").tag(Optional(Retainer.Status.active))
+                        Text("Scheduled").tag(Optional(Retainer.Status.scheduled))
+                        Text("Ended").tag(Optional(Retainer.Status.ended))
+                    }.pickerStyle(.segmented).labelsHidden().controlSize(.large)
+                    Spacer()
+                    Button(creating ? "Hide Form" : "New Retainer") { creating.toggle() }.buttonStyle(.link)
                 }
             }
-            .disabled(amount.isEmpty || currency.isEmpty)
+        }
+        if retainers.isEmpty || creating {
+            Section("New retainer") {
+                Text("Retainers track recurring run rate only. They do not create invoices or collect payments.")
+                    .foregroundStyle(.secondary)
+                TextField("Amount per term", text: $amount).monospacedDigit()
+                TextField("Retainer currency code", text: $currency)
+                Picker("Term length", selection: $months) {
+                    Text("Monthly").tag(1)
+                    Text("Quarterly").tag(3)
+                    Text("Annually").tag(12)
+                }
+                DatePicker("Starts on", selection: $startsAt, displayedComponents: .date)
+                Toggle("Set an end date", isOn: $hasEnd)
+                if hasEnd {
+                    DatePicker("First inactive date", selection: $endsAt, displayedComponents: .date)
+                }
+                Button("Add Retainer") {
+                    let calendar = accounting
+                    if save(amount, currency, months, calendar.startOfDay(for: startsAt),
+                            hasEnd ? calendar.startOfDay(for: endsAt) : nil) {
+                        amount = ""
+                        hasEnd = false
+                        creating = false
+                        status = nil
+                    }
+                }
+                .buttonStyle(StudioPrimary())
+                .disabled(amount.isEmpty || currency.isEmpty || (hasEnd && calendarDayInvalid))
+                if hasEnd && calendarDayInvalid {
+                    Text("Choose a first inactive date after the start date.").foregroundStyle(.secondary)
+                }
+            }
         }
 
         Section("Terms and renewals") {
@@ -59,27 +84,35 @@ struct RetainerSection: View {
             let today = accounting.startOfDay(for: .now)
             let starts = Set(retainers.map(\.startsAt))
             let dates = Dictionary(uniqueKeysWithValues: retainers.map { ($0.id, reviewDate($0, today)) })
-            ForEach(retainers.sorted { dates[$0.id, default: .distantFuture] < dates[$1.id, default: .distantFuture] }, id: \.id) { item in
+            let visible = retainers.filter { status == nil || status == $0.status(at: .now) }
+            if visible.isEmpty && status != nil && !retainers.isEmpty {
+                Button("No matching terms. Show All") { status = nil }.buttonStyle(.link)
+            }
+            ForEach(visible.sorted { dates[$0.id, default: .distantFuture] < dates[$1.id, default: .distantFuture] }, id: \.id) { item in
                 let state = item.status(at: .now)
                 let next = item.nextTermDate(onOrAfter: today, calendar: accounting)
                 let continued = item.endsAt.map { starts.contains($0) } ?? false
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("\(item.amountPerTerm.currency) \(item.amountPerTerm.decimalText) every \(item.monthsPerTerm) mo.")
-                            .font(.headline).monospacedDigit()
+                        Text(state.rawValue).font(.callout.weight(.semibold))
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background((state == .active ? Color.green : state == .scheduled ? Color.blue : Color.gray)
+                                .opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        Text(cadence(item.monthsPerTerm)).foregroundStyle(.secondary)
                         Spacer()
-                        Text(state.rawValue).foregroundStyle(.secondary)
+                        Text(item.amountPerTerm.currency + " " + item.amountPerTerm.amount.displayAmount)
+                            .font(.title3.bold()).monospacedDigit()
                     }
-                    Text("Starts \(item.startsAt.accountingDate(accounting))")
+                    LabeledContent("Starts", value: item.startsAt.accountingDate(accounting))
                     if let next {
-                        Text("Next term · \(next.accountingDate(accounting))")
+                        LabeledContent("Next term", value: next.accountingDate(accounting))
                     }
                     if let end = item.endsAt {
-                        Text("First inactive date · \(end.accountingDate(accounting))")
+                        LabeledContent("First inactive date", value: end.accountingDate(accounting))
                         if continued {
                             Text("Another project term starts on this date.").foregroundStyle(.secondary)
                         } else if state != .ended {
-                            Label("Renewal due \(end.accountingDate(accounting))", systemImage: "calendar")
+                            Text("Renewal due \(end.accountingDate(accounting))").fontWeight(.medium)
                         }
                     }
                     HStack {
@@ -89,8 +122,9 @@ struct RetainerSection: View {
                         if state != .ended {
                             Button("End Retainer…") { action = Action(retainer: item, renewing: false) }
                         }
+                        Spacer()
                         Button("Correct or Reverse Retainer…") { correct(.retainer(item)) }
-                    }
+                    }.buttonStyle(.link)
                 }
                 .padding(.vertical, 6)
             }
@@ -98,6 +132,19 @@ struct RetainerSection: View {
         .sheet(item: $action) { request in
             RetainerChangeSheet(item: request.retainer, renewing: request.renewing,
                                 calendar: accounting, upgrade: upgrade, apply: apply)
+        }
+    }
+
+    private var calendarDayInvalid: Bool {
+        accounting.startOfDay(for: startsAt) >= accounting.startOfDay(for: endsAt)
+    }
+
+    private func cadence(_ months: Int) -> String {
+        switch months {
+        case 1: "Monthly"
+        case 3: "Quarterly"
+        case 12: "Annually"
+        default: "Every \(months) months"
         }
     }
 
@@ -156,9 +203,11 @@ private struct RetainerChangeSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            StudioSheetHeader(title: renewing ? "Renew retainer" : "End retainer",
+                              subtitle: "Started " + item.startsAt.accountingDate(calendar))
             Form {
-                Section(renewing ? "Renew retainer" : "End retainer") {
-                    LabeledContent("Current rate", value: "\(item.amountPerTerm.currency) \(item.amountPerTerm.decimalText) every \(item.monthsPerTerm) mo.")
+                Section("Retainer terms") {
+                    LabeledContent("Current rate", value: "\(item.amountPerTerm.currency) \(item.amountPerTerm.amount.displayAmount) every \(item.monthsPerTerm) mo.")
                     if renewing, item.endsAt != nil {
                         LabeledContent("New term starts", value: boundary.accountingDate(calendar))
                     } else {
@@ -166,7 +215,7 @@ private struct RetainerChangeSheet: View {
                                    selection: $effective, displayedComponents: .date)
                     }
                     if renewing {
-                        TextField("Amount per term", text: $amount)
+                        TextField("Amount per term", text: $amount).monospacedDigit()
                         TextField("Currency code", text: $currency)
                         Picker("Months per term", selection: $months) {
                             ForEach(Set([1, 3, 12, item.monthsPerTerm]).sorted(), id: \.self) { Text(String($0)) }
@@ -177,7 +226,7 @@ private struct RetainerChangeSheet: View {
                         }
                     }
                 }
-                Section {
+                Section("Before you confirm") {
                     Text(impact)
                     if boundary < calendar.startOfDay(for: .now) {
                         Text("This date is in the past. Historical reports will change.").bold()
@@ -187,19 +236,20 @@ private struct RetainerChangeSheet: View {
                     }
                     Text("No invoice, payment or automatic renewal is created.").foregroundStyle(.secondary)
                 }
-            }.formStyle(.grouped)
-            Divider()
+            }.studioForm()
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(renewing ? "Renew Retainer…" : "End Retainer…") { confirming = true }
+                    .buttonStyle(StudioPrimary())
                     .keyboardShortcut(.defaultAction)
                     .confirmationDialog(impact, isPresented: $confirming) {
                         Button(renewing ? "Renew Retainer" : "End Retainer") { submit() }
                     }
-            }.padding()
+            }.studioFooter()
         }
-        .frame(width: 520, height: 530)
+        .studioSurface()
+        .frame(minWidth: 490, idealWidth: 550, minHeight: 420, idealHeight: 590)
         .interactiveDismissDisabled()
         .alert("Could not save the retainer", isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } }

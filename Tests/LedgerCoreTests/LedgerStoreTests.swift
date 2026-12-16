@@ -83,8 +83,8 @@ import LedgerCore
 
             #expect(throws: (any Error).self) { try store.restore(from: Data("{".utf8)) }
             var future = root
-            future["version"] = 5
-            #expect(throws: LedgerStorageError.unsupportedVersion(5)) {
+            future["version"] = LedgerFileStore.latestVersion + 1
+            #expect(throws: LedgerStorageError.unsupportedVersion(LedgerFileStore.latestVersion + 1)) {
                 try store.restore(from: JSONSerialization.data(withJSONObject: future))
             }
 
@@ -174,10 +174,10 @@ import LedgerCore
             let backup = dir.appendingPathComponent("backup.json")
             try primary.saveBackup(to: backup)
             let backupBytes = try Data(contentsOf: backup)
-            let unreadable = Data(#"{"version":5}"#.utf8)
+            let unreadable = Data(#"{"version":\#(LedgerFileStore.latestVersion + 1)}"#.utf8)
             try unreadable.write(to: primary.fileURL)
 
-            #expect(throws: LedgerStorageError.unsupportedVersion(5)) {
+            #expect(throws: LedgerStorageError.unsupportedVersion(LedgerFileStore.latestVersion + 1)) {
                 _ = try InvoiceWorkspace(store: primary)
             }
             let preview = try LedgerFileStore.previewBackup(backupBytes)
@@ -225,9 +225,9 @@ import LedgerCore
         try withDirectory { dir in
             let file = dir.appendingPathComponent("ledger.json")
             let store = try LedgerFileStore(fileURL: file)
-            let future = Data(#"{"version":5}"#.utf8)
+            let future = Data(#"{"version":\#(LedgerFileStore.latestVersion + 1)}"#.utf8)
             try future.write(to: file)
-            #expect(throws: LedgerStorageError.unsupportedVersion(5)) {
+            #expect(throws: LedgerStorageError.unsupportedVersion(LedgerFileStore.latestVersion + 1)) {
                 try store.save(LedgerSnapshot())
             }
             #expect(try Data(contentsOf: file) == future)

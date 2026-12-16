@@ -23,8 +23,8 @@ import Foundation
             let after = try Data(contentsOf: file)
             precondition(before == after)
             print("Opened \(args[1]) without rewriting its bytes.")
-        case "reject-v2", "reject-v3", "reject-v4":
-            let expected = args[1] == "reject-v2" ? 2 : (args[1] == "reject-v3" ? 3 : 4)
+        case "reject-v2", "reject-v3", "reject-v4", "reject-v5":
+            let expected = Int(args[1].suffix(1))!
             let before = try Data(contentsOf: file)
             do {
                 _ = try store.load()

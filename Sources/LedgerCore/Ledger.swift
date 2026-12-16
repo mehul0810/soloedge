@@ -58,6 +58,7 @@ public struct Invoice: Sendable, Codable, Equatable {
     public init(id: UUID, companyID: UUID, projectID: UUID, total: Money,
                 issued: Date, due: Date, isDraft: Bool = false, lines: [InvoiceLine] = [],
                 details: InvoiceDetails? = nil, number: String? = nil, issuanceZone: String? = nil) throws {
+        if let logo = details?.logo { _ = try InvoiceLogo.image(logo) }
         if let issuanceZone {
             guard number != nil, TimeZone(identifier: issuanceZone) != nil else { throw LedgerError.invalidDates }
         }
@@ -71,7 +72,9 @@ public struct Invoice: Sendable, Codable, Equatable {
         self.details = details
         self.number = number
         guard due >= issued else { throw LedgerError.invalidDates }
-        if !lines.isEmpty {
+        if let details, details.gst != nil || details.notes != nil {
+            try Self.validateGST(details, lines: lines, total: total, issued: issued, number: number)
+        } else if !lines.isEmpty {
             let lineTotal = try InvoiceLine.total(for: lines)
             guard lineTotal.currency == total.currency else { throw InvoiceLineError.currencyMismatch }
             guard lineTotal == total else { throw InvoiceLineError.totalMismatch }
@@ -99,9 +102,12 @@ public struct Expense: Sendable, Codable, Equatable {
     public let category: ExpenseCategory?
     public let schedule: ExpenseSchedule?
     public let receiptID: UUID?
+    public let includedGST: Money?
 
     public init(id: UUID = UUID(), money: Money, date: Date, memo: String? = nil,
-                category: ExpenseCategory? = nil, schedule: ExpenseSchedule? = nil, receiptID: UUID? = nil) {
+                category: ExpenseCategory? = nil, schedule: ExpenseSchedule? = nil, receiptID: UUID? = nil,
+                includedGST: Money? = nil) {
+        self.includedGST = includedGST
         self.category = category
         self.schedule = schedule
         self.receiptID = receiptID
@@ -138,8 +144,18 @@ public struct Ledger: Sendable {
                   })
             else { throw LedgerError.invalidPayment }
             let paid = try group.reduce(Decimal.zero) { try $0.addingExactly($1.money.amount) }
-            guard paid <= invoice.total.amount else { throw LedgerError.invalidPayment }
-            _ = try invoice.total.amount.subtractingExactly(paid)
+            guard paid <= invoice.adjustedAmount else { throw LedgerError.invalidPayment }
+            _ = try invoice.adjustedAmount.subtractingExactly(paid)
+            if !invoice.gstNotes.isEmpty {
+                // A later debit cannot legitimize a payment made before that debit.
+                var events = invoice.adjustments(before: nil)
+                events += group.map { (date: $0.date, delta: -$0.money.amount) }
+                var remaining = invoice.total.amount
+                for event in events.sorted(by: { $0.date == $1.date ? $0.delta > $1.delta : $0.date < $1.date }) {
+                    try remaining.accumulate(event.delta)
+                    guard remaining >= 0 else { throw LedgerError.invalidPayment }
+                }
+            }
         }
         (self.invoices, self.payments, self.expenses) = (invoices, groups, expenses)
     }
@@ -153,12 +169,15 @@ public struct Ledger: Sendable {
             let currency = invoice.total.currency
             var row = rows[currency, default: Totals()]
             if invoice.issued >= start { try row.invoiced.accumulate(invoice.total.amount) }
+            for adjustment in invoice.adjustments(before: exclusiveEnd) where adjustment.date >= start {
+                try row.invoiced.accumulate(adjustment.delta)
+            }
             var paidBeforeEnd: Decimal = 0
             for payment in payments[invoice.id, default: []] where payment.date < exclusiveEnd {
                 try paidBeforeEnd.accumulate(payment.money.amount)
                 if payment.date >= start { try row.received.accumulate(payment.money.amount) }
             }
-            let balance = try invoice.total.amount.subtractingExactly(paidBeforeEnd)
+            let balance = try invoice.adjustedAmount(before: exclusiveEnd).subtractingExactly(paidBeforeEnd)
             try row.outstanding.accumulate(balance)
             if invoice.due < exclusiveEnd { try row.overdue.accumulate(balance) }
             rows[currency] = row

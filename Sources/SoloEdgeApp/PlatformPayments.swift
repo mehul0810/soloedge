@@ -3,44 +3,39 @@ import LedgerCore
 import SwiftUI
 
 struct PlatformReceiptForm: View {
+    @Binding var entry: PaymentEntry
     @Environment(\.calendar) private var accounting
     let currency: String
     let isDuplicate: (String, Date) -> Bool
     @State private var confirming = false
     let save: (String, String, String, String, String, Date) -> Bool
 
-    @State private var platform = ""
-    @State private var account = ""
-    @State private var reference = ""
-    @State private var gross = ""
-    @State private var fee = ""
-    @State private var date = Date.now
-
     private func record() {
-        if save(platform, account, reference, gross, fee, accounting.startOfDay(for: date)) {
-            reference = ""
-            gross = ""
-            fee = ""
+        if save(entry.platform, entry.account, entry.platformReference, entry.gross, entry.fee, accounting.startOfDay(for: entry.date)) {
+            entry.platformReference = ""
+            entry.gross = ""
+            entry.fee = ""
         }
     }
 
     var body: some View {
         DisclosureGroup("Record a platform receipt") {
-            TextField("Platform name", text: $platform)
-            TextField("Platform account label", text: $account)
-            TextField("Platform receipt reference", text: $reference)
-            TextField("Gross receipt (\(currency))", text: $gross)
-            TextField("Platform fee (\(currency), blank if none)", text: $fee)
-            DatePicker("Platform receipt date", selection: $date, displayedComponents: .date)
+            TextField("Platform name", text: $entry.platform)
+            TextField("Platform account label", text: $entry.account)
+            TextField("Platform receipt reference", text: $entry.platformReference)
+            TextField("Gross receipt (\(currency))", text: $entry.gross)
+            TextField("Platform fee (\(currency), blank if none)", text: $entry.fee)
+            DatePicker("Platform receipt date", selection: $entry.date, displayedComponents: .date)
             Button("Record Platform Receipt") {
-                if isDuplicate(gross, date) { confirming = true } else { record() }
+                if isDuplicate(entry.gross, entry.date) { confirming = true } else { record() }
             }
+            .buttonStyle(StudioPrimary())
             .confirmationDialog("Another payment has this date and amount. Record a separate payment?",
                                 isPresented: $confirming) {
                 Button("Record Separate Payment", action: record)
             }
-            .disabled(platform.isEmpty || account.isEmpty || reference.isEmpty || gross.isEmpty)
-            Text("This records invoice collection. It is not a bank deposit until you match a payout.")
+            .disabled(entry.platform.isEmpty || entry.account.isEmpty || entry.platformReference.isEmpty || entry.gross.isEmpty)
+            Text("This records collection against the invoice. Match a payout to include it in bank deposits.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -60,6 +55,10 @@ struct PlatformSettlementSection: View {
     }
 
     @State private var group: Group?
+    @State private var query = ""
+    @State private var pendingGroup: Group?
+    @State private var switching = false
+    @State private var editing = false
 
     var body: some View {
         let invoices = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { ($0.id, $0.number ?? $0.id.uuidString) })
@@ -74,30 +73,43 @@ struct PlatformSettlementSection: View {
         }
         if !snapshot.payouts.isEmpty {
             let index = Dictionary(uniqueKeysWithValues: snapshot.receipts.map { ($0.reference, $0) })
-            Section("Recorded payouts") {
-                ForEach(snapshot.payouts.filter { matching == nil || $0.reference == matching }
-                    .sorted { $0.depositedAt > $1.depositedAt }, id: \.reference) { payout in
-                    DisclosureGroup {
-                        let rows = payout.receiptReferences.compactMap { index[$0] }
-                            .sorted { $0.reference.externalID < $1.reference.externalID }
-                        if let breakdown = try? PayoutBreakdown(receipts: rows) {
-                            SettlementTotals(summary: breakdown, deposit: payout.bankAmount)
-                        } else {
-                            Text("The combined totals cannot be displayed exactly. Review the individual receipts.")
-                        }
-                        ForEach(rows, id: \.reference) { receipt in
-                            ReceiptDetails(receipt: receipt, invoice: invoices[receipt.invoiceID]).textSelection(.enabled)
-                        }
-                        Button("Correct or Reverse Payout…") { correct(.payout(payout)) }
-                    } label: {
-                        LabeledContent {
-                            Text("\(payout.bankAmount.currency) \(payout.bankAmount.decimalText)").monospacedDigit()
-                        } label: {
-                            Text(payout.reference.externalID)
-                            Text("\(payout.reference.source.platform) · \(payout.reference.source.account) · \(payout.depositedAt.accountingDate(accounting))")
-                        }
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let records = snapshot.payouts.filter { payout in
+                if let matching { return payout.reference == matching }
+                let ref = payout.reference
+                return term.isEmpty || [ref.externalID, ref.source.platform, ref.source.account, payout.bankAmount.currency,
+                    payout.bankAmount.amount.displayAmount, payout.bankAmount.decimalText].contains {
+                    $0.localizedCaseInsensitiveContains(term)
+                } || payout.receiptReferences.contains { $0.externalID.localizedCaseInsensitiveContains(term) }
+            }.sorted { $0.depositedAt > $1.depositedAt }
+            if matching == nil {
+                Section {
+                    TransactionSearch(prompt: "Find a payout, account, receipt or amount", query: $query)
+                    if records.isEmpty {
+                        Text("No matching payouts.").foregroundStyle(.secondary)
+                        Button("Clear Search") { query = "" }.buttonStyle(.link)
                     }
                 }
+            }
+            TransactionHistory(title: "Recorded payouts", records: records, id: \.reference, match: matching) { payout in
+                let count = payout.receiptReferences.count
+                let source = payout.reference.source
+                return TransactionSummary(date: payout.depositedAt, title: source.platform + " · " + source.account,
+                                          subtitle: payout.reference.externalID, money: payout.bankAmount,
+                                          status: count == 1 ? "1 receipt" : "\(count) receipts")
+            } detail: { payout in
+                let rows = payout.receiptReferences.compactMap { index[$0] }
+                    .sorted { $0.reference.externalID < $1.reference.externalID }
+                LabeledContent("Payout reference", value: payout.reference.externalID).textSelection(.enabled)
+                if let breakdown = try? PayoutBreakdown(receipts: rows) {
+                    SettlementTotals(summary: breakdown, deposit: payout.bankAmount).monospacedDigit()
+                } else {
+                    Text("The combined totals cannot be displayed exactly. Review the individual receipts.")
+                }
+                ForEach(rows, id: \.reference) { receipt in
+                    ReceiptDetails(receipt: receipt, invoice: invoices[receipt.invoiceID]).textSelection(.enabled)
+                }
+                Button("Correct or Reverse Payout…") { correct(.payout(payout)) }
             }
         }
     }
@@ -113,15 +125,30 @@ struct PlatformSettlementSection: View {
         } else {
             Picker("Payout account and currency", selection: Binding(
                 get: { group.flatMap { groups[$0] == nil ? nil : $0 } },
-                set: { group = $0 }
+                set: { next in
+                    if editing && next != group {
+                        pendingGroup = next
+                        switching = true
+                    } else {
+                        group = next
+                    }
+                }
             )) {
                 Text("Choose account").tag(nil as Group?)
                 ForEach(choices, id: \.self) { key in
                     Text("\(key.source.platform) · \(key.source.account) · \(key.currency)").tag(Optional(key))
                 }
             }
+            .controlSize(.large)
+            .confirmationDialog("Discard the unfinished payout and switch accounts?", isPresented: $switching) {
+                Button("Discard Payout", role: .destructive) {
+                    editing = false
+                    group = pendingGroup
+                }
+                Button("Cancel", role: .cancel) {}
+            }
             if let group, let rows = groups[group] {
-                PayoutEditor(rows: rows, invoices: invoices, save: save)
+                PayoutEditor(rows: rows, invoices: invoices, save: save, editing: $editing)
                     .id(group)
             }
         }
@@ -135,12 +162,12 @@ private struct ReceiptDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(receipt.reference.externalID).fontWeight(.medium)
+            Text(receipt.reference.externalID).font(.system(size: 14, weight: .semibold))
             Text("Invoice \(invoice ?? receipt.invoiceID.uuidString) · \(receipt.receivedAt.accountingDate(calendar))")
                 .font(.callout).foregroundStyle(.secondary)
-            Text("\(receipt.gross.currency) \(receipt.gross.decimalText) gross · \(receipt.fee?.decimalText ?? "0") fee · \(receipt.net.description) net")
+            Text("\(receipt.gross.currency) \(receipt.gross.amount.displayAmount) gross · \((receipt.fee?.amount ?? 0).displayAmount) fee · \(receipt.net.displayAmount) net")
                 .monospacedDigit()
-        }
+        }.padding(.vertical, 5)
     }
 }
 
@@ -149,11 +176,11 @@ private struct SettlementTotals: View {
     let deposit: Money?
 
     var body: some View {
-        LabeledContent("Gross receipts", value: "\(summary.currency) \(summary.gross.description)")
-        LabeledContent("Platform fees", value: "\(summary.currency) \(summary.fees.description)")
-        LabeledContent("Expected net", value: "\(summary.currency) \(summary.net.description)").fontWeight(.semibold)
+        LabeledContent("Gross receipts", value: "\(summary.currency) \(summary.gross.displayAmount)")
+        LabeledContent("Platform fees", value: "\(summary.currency) \(summary.fees.displayAmount)")
+        LabeledContent("Expected net", value: "\(summary.currency) \(summary.net.displayAmount)").font(.system(size: 16, weight: .semibold))
         if let deposit {
-            LabeledContent("Bank deposit", value: "\(deposit.currency) \(deposit.decimalText)")
+            LabeledContent("Bank deposit", value: "\(deposit.currency) \(deposit.amount.displayAmount)")
             if deposit.currency != summary.currency {
                 if let rate = summary.effectiveRate(for: deposit) {
                     let formatted = rate.formatted(.number.precision(.significantDigits(1...8)))
@@ -165,9 +192,9 @@ private struct SettlementTotals: View {
                 }
             } else if let difference = try? summary.difference(for: deposit) {
                 if difference == 0 {
-                    Label("Deposit matches the expected net", systemImage: "checkmark.circle")
+                    TransactionBadge(text: "Deposit matches the expected net", tone: .complete)
                 } else {
-                    Label("Deposit is \(summary.currency) \(abs(difference).description) \(difference > 0 ? "above" : "below") the expected net.",
+                    Label("Deposit is \(summary.currency) \(abs(difference).displayAmount) \(difference > 0 ? "above" : "below") the expected net.",
                           systemImage: "exclamationmark.triangle")
                 }
             } else {
@@ -183,14 +210,42 @@ private struct PayoutEditor: View {
     let invoices: [UUID: String]
     let save: (PaymentSource, String, Set<TransactionReference>, String, String, Date) -> Bool
 
+    @Binding var editing: Bool
     @State private var selected: Set<TransactionReference> = []
     @State private var reference = ""
     @State private var bankAmount = ""
     @State private var bankCurrency = ""
     @State private var date = Date.now
     @State private var confirming = false
+    @State private var changedDate = false
+
+    private var hasChanges: Bool {
+        !selected.isEmpty || !reference.isEmpty || !bankAmount.isEmpty || !bankCurrency.isEmpty || changedDate
+    }
 
     var body: some View {
+        TextField("Platform payout reference", text: $reference)
+        TextField("Actual bank deposit amount", text: $bankAmount)
+        TextField("Bank deposit currency code", text: $bankCurrency)
+        DatePicker("Bank deposit date", selection: Binding(get: { date }, set: {
+            date = $0
+            changedDate = true
+        }), displayedComponents: .date)
+        if selected.isEmpty, let deposit = try? Money(exactText: bankAmount, currency: bankCurrency),
+           let matches = try? PayoutBreakdown.suggestion(pending: rows, deposit: deposit, on: date, calendar: accounting) {
+            Button("Select \(matches.count) matching receipts for review") { selected = matches }.buttonStyle(.link)
+            Text("Matches by deposit date and net amount for one receipt, a pair or the full group. Check references against the statement.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        HStack {
+            Text("Receipts").font(.headline)
+            Text("\(selected.count) of \(rows.count) selected").foregroundStyle(.secondary).monospacedDigit()
+            Spacer()
+            Button(selected.count == rows.count ? "Clear Selection" : "Select All") {
+                selected = selected.count == rows.count ? [] : Set(rows.map(\.reference))
+            }
+        }
+        .onChange(of: hasChanges, initial: true) { editing = hasChanges }
         ForEach(rows, id: \.reference) { receipt in
             Toggle(isOn: selection(receipt.reference)) {
                 ReceiptDetails(receipt: receipt, invoice: invoices[receipt.invoiceID])
@@ -213,10 +268,6 @@ private struct PayoutEditor: View {
     private func entry(_ summary: PayoutBreakdown) -> some View {
         let deposit = try? Money(exactText: bankAmount, currency: bankCurrency)
         let day = summary.depositDate(on: date, calendar: accounting)
-        TextField("Platform payout reference", text: $reference)
-        TextField("Actual bank deposit amount", text: $bankAmount)
-        TextField("Bank deposit currency code", text: $bankCurrency)
-        DatePicker("Bank deposit date", selection: $date, displayedComponents: .date)
         if day == nil {
             Text("Choose a date on or after the latest receipt (\(summary.latestReceipt.accountingDate(accounting))).")
                 .foregroundStyle(.secondary)
@@ -224,20 +275,25 @@ private struct PayoutEditor: View {
         if deposit == nil, !bankAmount.isEmpty, !bankCurrency.isEmpty {
             Text("Enter a positive decimal amount and a valid currency code such as INR.")
         }
-        SettlementTotals(summary: summary, deposit: deposit)
+        SettlementTotals(summary: summary, deposit: deposit).monospacedDigit()
         Button("Review Payout…") { confirming = true }
+            .buttonStyle(StudioPrimary())
             .disabled(reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || deposit == nil ||
                       day == nil || (deposit?.currency == summary.currency && deposit?.amount != summary.net))
             .confirmationDialog("Record payout \(reference)?", isPresented: $confirming) {
                 Button("Record Payout") {
                     if let day, save(summary.source, reference, selected, bankAmount, bankCurrency, day) {
+                        editing = false
                         selected = []
                         reference = ""
                         bankAmount = ""
+                        bankCurrency = ""
+                        date = .now
+                        changedDate = false
                     }
                 }
             } message: {
-                Text("\(summary.source.platform) · \(summary.source.account) · \(selected.count) receipts\nExpected net \(summary.currency) \(summary.net.description)\nBank deposit \(deposit?.currency ?? "") \(deposit?.decimalText ?? "") on \(date.accountingDate(accounting))\nThis updates local bank totals. No money moves.")
+                Text("\(summary.source.platform) · \(summary.source.account) · \(selected.count) receipts\nExpected net \(summary.currency) \(summary.net.displayAmount)\nBank deposit \(deposit?.currency ?? "") \(deposit?.decimalText ?? "") on \(date.accountingDate(accounting))\nThis updates local bank totals. No money moves.")
             }
     }
 

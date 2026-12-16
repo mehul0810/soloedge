@@ -41,6 +41,17 @@ public struct Correction: Codable, Sendable, Identifiable {
 }
 
 extension LedgerSnapshot {
+    public var requiresGSTFormat: Bool {
+        expenses.contains { $0.includedGST != nil } ||
+        invoices.contains { $0.details?.gst != nil || $0.details?.logo != nil } || corrections.contains { change in
+            if case .expense(let item) = change.original, item.includedGST != nil { return true }
+            if case .expense(let item) = change.replacement, item.includedGST != nil { return true }
+            if case .invoice(let item) = change.original, item.details?.gst != nil || item.details?.logo != nil { return true }
+            if case .invoice(let item) = change.replacement, item.details?.gst != nil || item.details?.logo != nil { return true }
+            return false
+        }
+    }
+
     public var requiresBillingFormat: Bool {
         requiresExpenseFormat || !corrections.isEmpty || invoices.contains { $0.details != nil || $0.number != nil }
     }
@@ -55,8 +66,13 @@ extension LedgerSnapshot {
         })
     }
 
+    private var reservedNumbers: [String] {
+        let all = invoices + archivedInvoices
+        return all.compactMap { $0.number?.uppercased() } + all.flatMap { $0.gstNotes.map { $0.number.uppercased() } }
+    }
+
     public var nextInvoiceNumber: String {
-        let numbers = Set((invoices + archivedInvoices).compactMap { $0.number?.uppercased() })
+        let numbers = Set(reservedNumbers)
         let maximum = numbers.compactMap { number -> Int? in
             guard number.hasPrefix("INV-"), number.count <= 13 else { return nil }
             return Int(number.dropFirst(4))
@@ -70,7 +86,7 @@ extension LedgerSnapshot {
     /// edited or issued later, so only its identity is stable across revisions.
     func validateHistory() throws {
         let all = invoices + archivedInvoices
-        let numbers = all.compactMap { $0.number?.uppercased() }
+        let numbers = reservedNumbers
         guard Set(numbers).count == numbers.count else { throw BillingError.duplicateNumber }
         guard !corrections.isEmpty else { return }
         let reversedPayouts = Set(corrections.compactMap { change -> TransactionReference? in
@@ -103,7 +119,8 @@ extension LedgerSnapshot {
             case .receipt(let receipt):
                 guard let invoice = known[receipt.invoiceID],
                       !voided.contains(invoice.id), !invoice.isDraft, receipt.receivedAt >= invoice.issued,
-                      receipt.gross.currency == invoice.total.currency, receipt.gross.amount <= invoice.total.amount,
+                      receipt.gross.currency == invoice.total.currency,
+                      receipt.gross.amount <= invoice.historicalLimit(on: receipt.receivedAt),
                       payments[receipt.reference].map(LedgerEntry.receipt) == change.replacement else {
                     throw BillingError.invalidCorrection
                 }
@@ -145,6 +162,7 @@ public extension InvoiceWorkspace {
         switch original {
         case .invoice(let invoice):
             guard !receipts.contains(where: { $0.invoiceID == invoice.id }) else { throw BillingError.paymentAttached }
+            guard invoice.gstNotes.isEmpty else { throw GSTError.adjustment }
             try replace(invoice, in: &invoices, with: nil)
             if case .invoice(let copy) = replacement { invoices.append(copy) }
         case .receipt(let receipt):

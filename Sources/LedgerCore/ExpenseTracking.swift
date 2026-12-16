@@ -13,7 +13,7 @@ public enum ExpenseCadence: Int, Codable, CaseIterable, Sendable {
 }
 
 public enum ExpenseError: Error, Equatable {
-    case invalidReceipt, receiptTooLarge, invalidSchedule, staleOccurrence
+    case invalidTax, invalidReceipt, receiptTooLarge, invalidSchedule, staleOccurrence
 }
 
 /// An occurrence is a suggestion until explicitly recorded. Always count from
@@ -90,7 +90,7 @@ public struct ExpenseReceipt: Codable, Identifiable, Sendable, Equatable {
 
 extension Expense {
     public var categoryName: String { category?.rawValue ?? "Uncategorized" }
-    var hasTracking: Bool { category != nil || schedule != nil || receiptID != nil }
+    var hasTracking: Bool { includedGST != nil || category != nil || schedule != nil || receiptID != nil }
 }
 
 extension LedgerSnapshot {
@@ -104,6 +104,14 @@ extension LedgerSnapshot {
 
     func validateExpenses() throws {
         let all = expenses + historicalExpenses
+        for item in all {
+            if let tax = item.includedGST {
+                var value = tax.amount, rounded = Decimal()
+                NSDecimalRound(&rounded, &value, 2, .plain)
+                guard tax.currency == "INR", item.money.currency == "INR", value == rounded,
+                      value < item.money.amount else { throw ExpenseError.invalidTax }
+            }
+        }
         let ids = Set(expenseReceipts.map(\.id))
         guard ids.count == expenseReceipts.count, ids == Set(all.compactMap(\.receiptID)) else {
             throw ExpenseError.invalidReceipt
@@ -153,7 +161,7 @@ public extension InvoiceWorkspace {
     @discardableResult
     mutating func recordExpense(amount: String, currency: String, date: Date, memo: String,
                                 category: ExpenseCategory?, cadence: ExpenseCadence?,
-                                receipt: ExpenseReceipt?, repeating previous: Expense? = nil) throws -> Expense {
+                                receipt: ExpenseReceipt?, repeating previous: Expense? = nil, includedGST: Money? = nil) throws -> Expense {
         let schedule: ExpenseSchedule?
         if let previous {
             guard snapshot.latestRecurringExpenses.contains(previous), let plan = previous.schedule,
@@ -165,7 +173,7 @@ public extension InvoiceWorkspace {
         let text = memo.trimmingCharacters(in: .whitespacesAndNewlines)
         let expense = try Expense(money: Money(exactText: amount, currency: currency), date: date,
                                   memo: text.isEmpty ? nil : text, category: category,
-                                  schedule: schedule, receiptID: receipt?.id)
+                                  schedule: schedule, receiptID: receipt?.id, includedGST: includedGST)
         try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
                  expenses: snapshot.expenses + [expense], attachment: receipt)
         return expense

@@ -41,11 +41,19 @@ public enum PaymentCSV {
 
     public static func preview(_ data: Data, in snapshot: LedgerSnapshot,
                                timeZone: TimeZone) throws -> PaymentImportPreview {
+        try preview(data, in: snapshot, timeZone: timeZone, instants: nil)
+    }
+
+    /// Provider reports may supply the exact timestamp. The normalized CSV
+    /// date must agree in the active accounting zone.
+    static func preview(_ data: Data, in snapshot: LedgerSnapshot,
+                        timeZone: TimeZone, instants: [Date]?) throws -> PaymentImportPreview {
         guard data.count <= maxBytes else { throw PaymentCSVError.tooLarge }
         guard var text = String(data: data, encoding: .utf8) else { throw PaymentCSVError.invalidEncoding }
         if text.first == "\u{FEFF}" { text.removeFirst() }
         let records = try records(in: text)
         guard records.first == header.split(separator: ",").map(String.init) else { throw PaymentCSVError.invalidHeader }
+        if let instants, records.count != instants.count + 1 { throw PaymentCSVError.invalidRows }
         let invoices = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { ($0.id, $0) })
         var known = Dictionary(uniqueKeysWithValues: snapshot.receipts.map { ($0.reference, $0) })
         var paid = try snapshot.receipts.reduce(into: [UUID: Decimal]()) {
@@ -84,7 +92,11 @@ public enum PaymentCSV {
             guard cells[7].uppercased() == invoice.total.currency else {
                 invalid("The receipt currency must match the invoice."); continue
             }
-            guard let date = localDate(cells[8], timeZone: timeZone), date >= invoice.issued else {
+            guard let day = localDate(cells[8], timeZone: timeZone) else {
+                invalid("Use YYYY-MM-DD on or after the invoice date."); continue
+            }
+            let date = instants?[index] ?? day
+            guard calendar.isDate(date, inSameDayAs: day), date >= invoice.issued else {
                 invalid("Use YYYY-MM-DD on or after the invoice date."); continue
             }
             guard kind != .directBank || cells[6].isEmpty else {
@@ -110,10 +122,10 @@ public enum PaymentCSV {
                     continue
                 }
                 guard let total = try? paid[invoice.id, default: 0].addingExactly(gross.amount),
-                      (try? invoice.total.amount.subtractingExactly(total)) != nil else {
+                      (try? invoice.adjustedAmount.subtractingExactly(total)) != nil else {
                     invalid("These amounts cannot be combined exactly.", receipt: receipt); continue
                 }
-                guard total <= invoice.total.amount else {
+                guard total <= invoice.adjustedAmount else {
                     invalid("This receipt exceeds the invoice's outstanding amount.", receipt: receipt); continue
                 }
                 paid[invoice.id] = total
@@ -131,7 +143,7 @@ public enum PaymentCSV {
         return PaymentImportPreview(possibleDuplicates: possibleDuplicates, rows: rows, originalReceipts: snapshot.receipts)
     }
 
-    static private func localDate(_ text: String, timeZone: TimeZone) -> Date? {
+    static func localDate(_ text: String, timeZone: TimeZone) -> Date? {
         let pieces = text.split(separator: "-", omittingEmptySubsequences: false)
         guard pieces.map(\.count) == [4, 2, 2], text.utf8.allSatisfy({ $0 == 45 || (48...57).contains($0) }),
               let year = Int(pieces[0]), year > 0, let month = Int(pieces[1]), let day = Int(pieces[2]) else {
@@ -146,7 +158,7 @@ public enum PaymentCSV {
 
     /// Supports comma-separated UTF-8, quoted fields, escaped quotes, LF and CRLF.
     /// Embedded newlines inside fields are deliberately outside this template.
-    static private func records(in text: String) throws -> [[String]] {
+    static func records(in text: String) throws -> [[String]] {
         enum State { case unquoted, quoted, afterQuote }
         var result: [[String]] = []
         var row: [String] = []

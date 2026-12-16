@@ -10,10 +10,9 @@ struct BusinessSummaryPreview: View {
     @State private var notice: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Shareable Business Summary").font(.title2)
-            Text("Review the aggregate amounts before sharing. SoloEdge does not send this to any AI tool or other service. Financial totals can still be sensitive.")
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            StudioSheetHeader(title: "Shareable business summary",
+                              subtitle: "Review these financial totals before sharing. SoloEdge does not send them to any AI tool or other service.")
             ScrollView {
                 Text(summary.text)
                     .font(.system(.body, design: .monospaced))
@@ -21,8 +20,8 @@ struct BusinessSummaryPreview: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
-            .border(.quaternary)
-            if let notice { Text(notice) }
+            .background(InvoiceStudio.paper)
+            if let notice { Text(notice).padding(.horizontal, 20).padding(.vertical, 6) }
             HStack {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
@@ -32,10 +31,10 @@ struct BusinessSummaryPreview: View {
                     let stored = clipboard.setString(summary.text, forType: .string)
                     notice = stored ? "Summary copied." : "The summary could not be copied."
                 }
-                Button("Save JSON…") { saving = true }
-            }
+                Button("Save JSON…") { saving = true }.buttonStyle(StudioPrimary())
+            }.studioFooter()
         }
-        .padding()
+        .studioSurface()
         .frame(minWidth: 640, minHeight: 480)
         .fileExporter(isPresented: $saving, document: summary, contentType: .json,
                       defaultFilename: "SoloEdge-business-summary") { result in
