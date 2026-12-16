@@ -48,6 +48,13 @@ public enum InvoicePDF {
         if let note { dates.timeZone = TimeZone(identifier: note.issuanceZone) }
         let total = "\(invoice.total.currency) \(invoice.total.decimalText)"
         let logo = try invoice.details?.logo.map(InvoiceLogo.image)
+        let template = invoice.details?.template ?? .classic
+        let accent: CGColor
+        switch template {
+        case .classic: accent = CGColor(red: 0.02, green: 0.35, blue: 0.37, alpha: 1)
+        case .navy: accent = CGColor(red: 0.08, green: 0.20, blue: 0.40, alpha: 1)
+        case .graphite: accent = CGColor(gray: 0.24, alpha: 1)
+        }
         let content = NSMutableAttributedString(string: "")
         func field(_ label: String, _ value: String, prominent: Bool = false) {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,7 +64,8 @@ public enum InvoicePDF {
         }
 
         // Keep the complete public reference on every page, including long custom numbers.
-        let reference = makeLine(note?.number ?? number, size: 14, bold: true)
+        let heading = template == .navy ? CGColor(gray: 1, alpha: 1) : CGColor(gray: 0.12, alpha: 1)
+        let reference = makeLine(note?.number ?? number, size: 14, bold: true, color: heading)
         let width = CGFloat(CTLineGetTypographicBounds(reference, nil, nil, nil))
         let scale = width > 245 ? 245 / width : 1
         field("From", invoice.details?.seller ?? "")
@@ -68,7 +76,8 @@ public enum InvoicePDF {
             field("Reason", note.reason)
         } else {
             for (index, line) in invoice.lines.enumerated() {
-                field("Line \(index + 1)   ·   \(line.amount.currency) \(line.amount.decimalText)", line.description)
+                let description = [line.description, line.calculation].compactMap { $0 }.joined(separator: "\n")
+                field("Line \(index + 1)   ·   \(line.amount.currency) \(line.amount.decimalText)", description)
             }
         }
         if let gst = invoice.details?.gst {
@@ -127,8 +136,17 @@ public enum InvoicePDF {
             let top = paper.height
             let right = paper.width - 48
             pdf.setFillColor(accent)
-            pdf.fill(CGRect(x: 48, y: top - 38, width: 40, height: 4))
-            draw(makeLine(preview ? "Invoice preview" : note?.kind.rawValue ?? invoice.details?.gst?.title ?? "Invoice", size: 25, bold: true),
+            switch template {
+            case .classic:
+                pdf.fill(CGRect(x: 48, y: top - 38, width: 40, height: 4))
+            case .navy:
+                pdf.fill(CGRect(x: 32, y: top - 83, width: paper.width - 64, height: 48))
+            case .graphite:
+                pdf.fill(CGRect(x: 48, y: top - 38, width: paper.width - 96, height: 2))
+                pdf.fill(CGRect(x: 48, y: top - 42, width: paper.width - 96, height: 0.5))
+            }
+            let title = preview ? "Invoice preview" : note?.kind.rawValue ?? invoice.details?.gst?.title ?? "Invoice"
+            draw(makeLine(title, size: 25, bold: true, color: heading, serif: template == .graphite),
                  at: CGPoint(x: 48, y: top - 72), in: pdf)
             if !number.isEmpty {
                 pdf.saveGState()
@@ -163,11 +181,10 @@ public enum InvoicePDF {
         return bytes as Data
     }
 
-    private static var accent: CGColor { CGColor(red: 0.02, green: 0.35, blue: 0.37, alpha: 1) }
-
     private static func attributed(_ text: String, size: CGFloat, bold: Bool,
-                                   color: CGColor = CGColor(gray: 0.12, alpha: 1)) -> NSAttributedString {
-        let font = CTFontCreateWithName((bold ? "Helvetica-Bold" : "Helvetica") as CFString, size, nil)
+                                   color: CGColor = CGColor(gray: 0.12, alpha: 1), serif: Bool = false) -> NSAttributedString {
+        let family = serif ? "Times-Bold" : (bold ? "Helvetica-Bold" : "Helvetica")
+        let font = CTFontCreateWithName(family as CFString, size, nil)
         return NSAttributedString(string: text, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
@@ -175,8 +192,8 @@ public enum InvoicePDF {
     }
 
     private static func makeLine(_ text: String, size: CGFloat, bold: Bool = false,
-                                 color: CGColor = CGColor(gray: 0.12, alpha: 1)) -> CTLine {
-        CTLineCreateWithAttributedString(attributed(text, size: size, bold: bold, color: color))
+                                 color: CGColor = CGColor(gray: 0.12, alpha: 1), serif: Bool = false) -> CTLine {
+        CTLineCreateWithAttributedString(attributed(text, size: size, bold: bold, color: color, serif: serif))
     }
 
     private static func draw(_ line: CTLine, at point: CGPoint, in context: CGContext) {

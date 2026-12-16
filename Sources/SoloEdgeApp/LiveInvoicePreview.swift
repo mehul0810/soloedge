@@ -17,7 +17,11 @@ struct LiveInvoicePreview: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Draft preview").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Draft preview").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    Text((invoice.details?.template ?? .classic).rawValue.capitalized + " template")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if updating {
                     ProgressView().controlSize(.small).accessibilityLabel("Updating preview")

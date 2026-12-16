@@ -7,7 +7,11 @@ import Foundation
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
-        print("records bytes create_ms open_ms replace_ms reconcile_ms report_ms six_months_ms insights_ms")
+        var columns = "records bytes create_ms open_ms replace_ms reconcile_ms report_ms six_months_ms insights_ms"
+        #if OVERVIEW_BENCHMARK
+        columns += " overview_median_ms"
+        #endif
+        print(columns)
         for count in [1_000, 10_000, 50_000] {
             try benchmark(count, in: folder)
         }
@@ -47,6 +51,10 @@ import Foundation
         precondition(trend.reduce(Decimal.zero) { $0 + ($1.bankDeposits["USD"] ?? 0) } == 196 * batches)
         precondition(insights["USD"]?.months.reduce(Decimal.zero) { $0 + $1.net } == 186 * batches)
         precondition(insights["USD"]?.clients.reduce(Decimal.zero) { $0 + $1.outstanding } == 100 * batches)
+        #if OVERVIEW_BENCHMARK
+        let median = try PerformanceOverview.measure(opened.snapshot, months: months, calendar: calendar)
+        values.append(String(format: "%.3f", median))
+        #endif
         print(values.joined(separator: " "))
     }
 

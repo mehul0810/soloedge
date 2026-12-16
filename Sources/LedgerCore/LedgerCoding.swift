@@ -26,7 +26,7 @@ extension Money {
 
 extension Invoice {
     enum CodingKeys: String, CodingKey {
-        case id, companyID, projectID, total, issued, due, isDraft, details, number, issuanceZone
+        case id, companyID, projectID, total, issued, due, isDraft, details, number, issuanceZone, billingCycle
         case storedLines = "lines"
     }
 
@@ -42,7 +42,8 @@ extension Invoice {
                       lines: values.decodeIfPresent([InvoiceLine].self, forKey: .storedLines) ?? [],
                       details: values.decodeIfPresent(InvoiceDetails.self, forKey: .details),
                       number: values.decodeIfPresent(String.self, forKey: .number),
-                      issuanceZone: values.decodeIfPresent(String.self, forKey: .issuanceZone))
+                      issuanceZone: values.decodeIfPresent(String.self, forKey: .issuanceZone),
+                      billingCycle: values.decodeIfPresent(BillingCycle.self, forKey: .billingCycle))
     }
 }
 

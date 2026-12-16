@@ -73,6 +73,7 @@ public struct LedgerSnapshot: Sendable {
                                           expenses: expenses, retainers: retainers)
         try validateExpenses()
         try validateHistory()
+        try validateCycles()
     }
 
     public var isEmpty: Bool {
@@ -107,7 +108,7 @@ public struct LedgerFileStore: Sendable {
     private static let billingVersion = 3
     private static let expenseVersion = 4
     private static let gstVersion = 5
-    public static let latestVersion = gstVersion
+    public static let latestVersion = 6
     public let fileURL: URL
 
     public init(fileURL: URL) throws {
@@ -132,7 +133,7 @@ public struct LedgerFileStore: Sendable {
     @discardableResult
     public func save(_ snapshot: LedgerSnapshot, replacing revision: LedgerRevision? = nil) throws -> LedgerRevision {
         let data = try Self.encode(snapshot)
-        guard !snapshot.requiresBillingFormat || data.count <= Self.backupLimitBytes else {
+        guard !(snapshot.requiresBillingFormat || snapshot.requiresFormat6) || data.count <= Self.backupLimitBytes else {
             throw LedgerStorageError.backupTooLarge
         }
         return try withExclusiveWriter {
@@ -278,7 +279,7 @@ public struct LedgerFileStore: Sendable {
         encoder.outputFormatting = [.sortedKeys]
         // Version 1 readers ignore optional line fields. A document that has
         // any line items must use a version those readers reject before decoding.
-        let version = snapshot.requiresGSTFormat ? gstVersion : snapshot.requiresExpenseFormat ? expenseVersion : snapshot.requiresBillingFormat ? billingVersion :
+        let version = snapshot.requiresFormat6 ? 6 : snapshot.requiresGSTFormat ? gstVersion : snapshot.requiresExpenseFormat ? expenseVersion : snapshot.requiresBillingFormat ? billingVersion :
             (snapshot.invoices.contains { !$0.lines.isEmpty } ? itemizedVersion : baseVersion)
         return try encoder.encode(SnapshotDocument(version: version, invoices: snapshot.invoices,
                                              receipts: snapshot.receipts, payouts: snapshot.payouts,
@@ -302,10 +303,11 @@ public struct LedgerFileStore: Sendable {
                                          retainers: document.retainers, companies: document.companies ?? [],
                                          projects: document.projects ?? [], corrections: document.corrections ?? [],
                                          expenseReceipts: document.expenseReceipts ?? [])
-        guard records.requiresGSTFormat == (version == gstVersion),
+        guard records.requiresFormat6 == (version == 6),
+              version > gstVersion || records.requiresGSTFormat == (version == gstVersion),
               (document.corrections != nil) == (version >= billingVersion),
               (document.expenseReceipts != nil) == (version >= expenseVersion),
-              version == gstVersion || records.requiresExpenseFormat == (version == expenseVersion),
+              version >= gstVersion || records.requiresExpenseFormat == (version == expenseVersion),
               !records.requiresBillingFormat || version >= billingVersion else {
             throw BillingError.invalidCorrection
         }

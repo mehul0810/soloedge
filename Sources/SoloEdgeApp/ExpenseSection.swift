@@ -47,6 +47,7 @@ struct ExpenseSection: View {
     @State private var oldestFirst = false
     @State private var breakdown = false
     @State private var schedules = false
+    @State private var softwareOnly = false
     @State private var datePopover = false
 
     private var interval: DateInterval? {
@@ -163,7 +164,7 @@ struct ExpenseSection: View {
             }
         }
         .sheet(item: $entry) { item in
-            ExpenseEditor(entry: item, upgrade: !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat, message: message) { value in
+            ExpenseEditor(entry: item, snapshot: snapshot, upgrade: !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat, message: message) { value in
                 try save(value)
                 entry = nil
             }
@@ -207,13 +208,11 @@ struct ExpenseSection: View {
                     }.labelsHidden().fixedSize()
                 } else if !code.isEmpty { Text("· " + code).font(.headline) }
                 Spacer(minLength: 0)
-                if !upcoming.isEmpty {
-                    Button("Recurring") { schedules = true }
-                        .buttonStyle(.link)
-                        .popover(isPresented: $schedules) {
-                            Form { recurring }.studioForm().frame(width: 510, height: 320).studioSurface()
-                        }
-                }
+                Button("Renewals") { schedules = true }
+                    .buttonStyle(.link)
+                    .popover(isPresented: $schedules) {
+                        Form { recurring }.studioForm().frame(width: 550, height: 445).studioSurface()
+                    }
                 if !items.isEmpty {
                     Button("By category") { breakdown = true }
                         .buttonStyle(.link)
@@ -237,24 +236,64 @@ struct ExpenseSection: View {
     }
 
     @ViewBuilder private var recurring: some View {
-        let upcoming = self.upcoming
-        if !upcoming.isEmpty {
-            Section("Recurring expenses · all schedules") {
-                Text("Review each occurrence before recording it. No automatic charges or entries.").foregroundStyle(.secondary)
-                ForEach(upcoming, id: \.0.id) { item, date in
+        let active = upcoming.filter { !softwareOnly || $0.0.category == .software }
+        let stopped = snapshot.latestRecurringExpenses.filter {
+            $0.schedule?.stopped == true && (!softwareOnly || $0.category == .software)
+        }
+        Section("Software · estimated annual cost") {
+            if let totals = try? snapshot.annualSoftwareCommitments(in: calendar) {
+                if totals.isEmpty { Text("No active software subscriptions.") }
+                ForEach(totals.keys.sorted(), id: \.self) { code in
+                    LabeledContent(code, value: totals[code, default: 0].displayAmount).monospacedDigit()
+                }
+            } else { Text("The annual cost could not be calculated exactly.") }
+            Text("Based on the last recorded charge for each active software plan. Record each renewal only after you pay.").foregroundStyle(.secondary)
+            Button("Record software subscription…") {
+                var first = ExpenseEntry()
+                first.category = .software
+                first.cadence = .monthly
+                schedules = false
+                entry = first
+            }
+        }
+        Section("Next renewals · all dates and currencies") {
+            Picker("Show", selection: $softwareOnly) {
+                Text("All recurring").tag(false)
+                Text("Software").tag(true)
+            }.pickerStyle(.segmented)
+            if active.isEmpty { Text("No upcoming renewals.") }
+            ForEach(active, id: \.0.id) { item, date in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(item.memo ?? item.categoryName)
+                        Text("\(item.money.currency) \(item.money.amount.displayAmount) · \(item.schedule?.cadence.label ?? "")")
+                            .foregroundStyle(.secondary)
+                        Text(renewalLabel(date))
+                    }
+                    Spacer()
+                    Button("Review next…") { schedules = false; entry = ExpenseEntry(previous: item, due: date) }
+                    Button("Manage…") { schedules = false; correct(.expense(item)) }
+                }
+            }
+            if !stopped.isEmpty {
+                Text("Stopped").font(.headline)
+                ForEach(stopped, id: \.id) { item in
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(item.memo ?? item.categoryName)
-                            Text("\(date.accountingDate(calendar)) · \(item.money.currency) \(item.money.amount.displayAmount)")
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(item.memo ?? item.categoryName)
                         Spacer()
-                        Button("Review Next…") { schedules = false; entry = ExpenseEntry(previous: item, due: date) }
                         Button("Manage…") { schedules = false; correct(.expense(item)) }
                     }
                 }
             }
+            Text("Use Manage to change “Continue schedule” with a reason. This only updates SoloEdge reminders. Contact the provider to cancel a subscription.").foregroundStyle(.secondary)
         }
+    }
+
+    private func renewalLabel(_ date: Date) -> String {
+        let day = calendar.startOfDay(for: date)
+        let today = calendar.startOfDay(for: .now)
+        if day == today { return "Due today" }
+        return (day < today ? "Past due · " : "Due · ") + day.accountingDate(calendar)
     }
 
     @ViewBuilder private func spending(_ items: [Expense]) -> some View {
@@ -287,11 +326,23 @@ struct ExpenseEditor: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.dismiss) private var dismiss
     @State var entry: ExpenseEntry
+    let snapshot: LedgerSnapshot
     let upgrade: Bool
     let message: (any Error) -> String
     let save: (ExpenseEntry) throws -> Void
     @State private var failure: String?
     @State private var discarding = false
+    @State private var scanning: ExpenseReceipt?
+    @State private var duplicate: LedgerSnapshot.DuplicateExpense?
+    @State private var confirmingDuplicate = false
+
+    private func recordExpense() {
+        do {
+            var value = entry
+            value.date = calendar.startOfDay(for: entry.date)
+            try save(value)
+        } catch { failure = message(error) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -306,6 +357,10 @@ struct ExpenseEditor: View {
                     }
                     TextField("Expense note (optional)", text: $entry.memo)
                     CategoryPicker(category: $entry.category)
+                    if entry.category == nil, let suggested = ReceiptSuggestions.category(for: entry.memo) {
+                        Button("Use suggested category · " + suggested.rawValue) { entry.category = suggested }
+                            .buttonStyle(.link)
+                    }
                     DatePicker("Expense date", selection: $entry.date, displayedComponents: .date)
                     if let previous = entry.previous {
                         Text("Review the actual charge and included GST. Changing its date leaves the original schedule in place. The previous receipt is not copied.")
@@ -322,9 +377,15 @@ struct ExpenseEditor: View {
                         Text("Each later expense requires confirmation.").foregroundStyle(.secondary)
                     }
                 }
-                Section("Attachment") { ExpenseReceiptControl(file: $entry.receipt) }
+                Section("Attachment") {
+                    ExpenseReceiptControl(file: $entry.receipt)
+                    if let receipt = entry.receipt {
+                        Button("Read receipt on this Mac…") { scanning = receipt }
+                    }
+                }
                 if !entry.includedGST.isEmpty {
-                    Text("Included GST is recorded for review only. Saving requires format 5. Keep a backup for older builds.")
+                    Text(snapshot.requiresFormat6 || snapshot.requiresGSTFormat ? "Included GST is recorded for review only." :
+                         "Included GST is recorded for review only. Saving requires format 5. Keep a backup for older builds.")
                 } else if upgrade && (entry.category != nil || entry.receipt != nil || entry.cadence != nil) {
                     Text("Saving upgrades this ledger to format 4. Make a private backup first if you need an older build.")
                 }
@@ -339,11 +400,19 @@ struct ExpenseEditor: View {
                     }
                 Spacer()
                 Button("Record Expense") {
-                    do {
-                        var value = entry
-                        value.date = calendar.startOfDay(for: entry.date)
-                        try save(value)
-                    } catch { failure = message(error) }
+                    duplicate = snapshot.possibleDuplicateExpense(receipt: entry.receipt,
+                        amount: try? Money(exactText: entry.amount, currency: entry.currency),
+                        date: entry.date, calendar: calendar)
+                    if duplicate == nil { recordExpense() } else { confirmingDuplicate = true }
+                }
+                .confirmationDialog("Record another expense?", isPresented: $confirmingDuplicate,
+                                    titleVisibility: .visible) {
+                    Button("Record Separate Expense", action: recordExpense)
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(duplicate == .sameFile
+                         ? "This attachment already exists in the ledger or its correction history."
+                         : "An expense with this amount and currency already exists on this date.")
                 }
                 .buttonStyle(StudioPrimary())
                 .keyboardShortcut(.defaultAction).disabled(entry.amount.isEmpty || entry.currency.isEmpty)
@@ -352,6 +421,7 @@ struct ExpenseEditor: View {
         .studioSurface()
         .frame(minWidth: 510, idealWidth: 570, minHeight: 440, idealHeight: 630)
         .interactiveDismissDisabled()
+        .sheet(item: $scanning) { receipt in ExpenseScanReview(receipt: receipt, entry: $entry) }
         .alert("Could not record expense", isPresented: Binding(get: { failure != nil },
                set: { if !$0 { failure = nil } })) { Button("OK") { failure = nil } } message: { Text(failure ?? "") }
     }

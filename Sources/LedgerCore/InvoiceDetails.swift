@@ -1,5 +1,15 @@
 import Foundation
 
+public enum InvoiceTemplate: String, Codable, Sendable, CaseIterable {
+    case classic, navy, graphite
+}
+
+extension Invoice {
+    public var requiresFormat6: Bool {
+        billingCycle != nil || details?.template != nil || lines.contains { $0.quantity != nil }
+    }
+}
+
 public struct InvoiceDetails: Codable, Sendable, Equatable {
     public let seller: String
     public let billTo: String
@@ -8,8 +18,11 @@ public struct InvoiceDetails: Codable, Sendable, Equatable {
     public let logo: Data?
     public let gst: GST?
     public let notes: [GSTNote]?
+    public let template: InvoiceTemplate?
 
-    public init(seller: String, billTo: String, terms: String, note: String, gst: GST? = nil, notes: [GSTNote]? = nil, logo: Data? = nil) {
+    public init(seller: String, billTo: String, terms: String, note: String, gst: GST? = nil,
+                notes: [GSTNote]? = nil, logo: Data? = nil, template: InvoiceTemplate? = nil) {
+        self.template = template == .classic ? nil : template
         self.logo = logo
         self.gst = gst
         self.notes = notes

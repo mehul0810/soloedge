@@ -14,7 +14,7 @@ public enum LedgerEntry: Codable, Sendable, Equatable {
         switch (self, replacement) {
         case let (.invoice(old), .invoice(new)):
             guard !old.isDraft, new.isDraft, old.id != new.id, old.projectID == new.projectID,
-                  old.companyID == new.companyID else { throw BillingError.invalidCorrection }
+                  old.companyID == new.companyID, old.billingCycle == new.billingCycle else { throw BillingError.invalidCorrection }
         case let (.receipt(old), .receipt(new)):
             guard old.reference == new.reference, old.invoiceID == new.invoiceID,
                   new.reference.source.kind != .directBank || new.fee == nil else { throw BillingError.invalidCorrection }

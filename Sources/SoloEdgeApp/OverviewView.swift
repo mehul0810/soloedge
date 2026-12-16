@@ -15,11 +15,12 @@ struct OverviewView: View {
     @State private var showAll = false
     @State private var period = ReportPeriod.month
 
-    private struct Summary {
-        let interval: DateInterval
-        let report: BusinessReport
-        let previous: BusinessReport?
-        let comparison: String
+    private typealias Summary = OverviewQuery.Summary
+    @State private var loaded: (query: OverviewQuery, result: OverviewQuery.Result?)?
+
+    private var query: OverviewQuery {
+        OverviewQuery(revision: snapshot.revision, anchor: anchor, calendar: calendar, period: period,
+                      fiscalMonth: fiscalMonth, selection: selection, today: calendar.startOfDay(for: .now))
     }
 
     private struct Activity {
@@ -31,19 +32,11 @@ struct OverviewView: View {
         let result: RecordSearch.Result
     }
 
-    private var currencies: [String] {
-        Set(snapshot.invoices.map(\.total.currency))
-            .union(snapshot.expenses.map(\.money.currency))
-            .union(snapshot.payouts.map(\.bankAmount.currency))
-            .union(snapshot.retainers.map(\.amountPerTerm.currency)).sorted()
-    }
-
     var body: some View {
-        let codes = currencies
-        let currency = codes.contains(selection) ? selection : codes.first ?? ""
+        let request = query
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                StudioHeader(title: "Overview", subtitle: periodTitle(anchor)) {
+                StudioHeader(title: "Overview", subtitle: request.periodTitle(anchor)) {
                     Picker("Period", selection: $period) {
                         Text("Month").tag(ReportPeriod.month)
                         Text("Quarter").tag(ReportPeriod.quarter)
@@ -51,21 +44,36 @@ struct OverviewView: View {
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 216).controlSize(.large)
                     Button("New invoice", action: createInvoice).buttonStyle(StudioPrimary())
                 }
-                if codes.isEmpty {
-                    onboarding
-                } else if let summary = try? summarize() {
-                    dashboard(summary, currency, codes)
-                        .padding(.horizontal, 10)
+                if let loaded, loaded.query == request {
+                    switch loaded.result {
+                    case .empty: onboarding
+                    case let .ready(summary, data, currency, codes):
+                        dashboard(summary, currency, codes, data).padding(.horizontal, 10)
+                    case nil:
+                        rangeMenu(subtitle: request.periodTitle(anchor))
+                        ContentUnavailableView("Could not calculate the overview", systemImage: "exclamationmark.triangle",
+                                               description: Text("Check the selected period and amounts in Reports."))
+                        Button("Open Reports") { navigate(.reports) }
+                    }
                 } else {
-                    rangeMenu(subtitle: periodTitle(anchor))
-                    ContentUnavailableView("Could not calculate the overview", systemImage: "exclamationmark.triangle",
-                                           description: Text("Check the selected period and amounts in Reports."))
-                    Button("Open Reports") { navigate(.reports) }
+                    ProgressView("Calculating overview…").frame(maxWidth: .infinity).padding()
                 }
             }
             .frame(maxWidth: 1220, alignment: .leading)
             .padding(.bottom, 16)
             .frame(maxWidth: .infinity)
+        }
+        .task(id: request) {
+            let work = Task.detached(priority: .userInitiated) { [snapshot] in
+                try request.load(snapshot)
+            }
+            let result = await withTaskCancellationHandler {
+                try? await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            loaded = (request, result)
         }
         .onChange(of: anchor) { showAll = false }
         .onChange(of: period) { showAll = false }
@@ -93,20 +101,6 @@ struct OverviewView: View {
         .background(InvoiceStudio.paper, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private var monthCount: Int { period == .month ? 1 : period == .quarter ? 3 : 12 }
-
-    private var dateStyle: Date.FormatStyle {
-        Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
-    }
-
-    private func periodTitle(_ date: Date) -> String {
-        guard period != .month,
-              let full = try? period.interval(containing: date, in: calendar.timeZone, fiscalYearStartMonth: fiscalMonth)
-        else { return date.formatted(dateStyle.month(.wide).year()) }
-        let style = dateStyle.month(.abbreviated).year()
-        return full.start.formatted(style) + " – " + full.end.addingTimeInterval(-1).formatted(style)
-    }
-
     private func rangeMenu(subtitle: String) -> some View {
         HStack(spacing: 6) {
             Text(subtitle).font(.callout.weight(.medium)).monospacedDigit()
@@ -126,58 +120,29 @@ struct OverviewView: View {
     }
 
     private func move(_ offset: Int) {
-        if let date = calendar.date(byAdding: .month, value: offset * monthCount, to: anchor) { anchor = date }
+        if let date = calendar.date(byAdding: .month, value: offset * query.monthCount, to: anchor) { anchor = date }
     }
 
-    private func summarize() throws -> Summary {
-        let ledger = try snapshot.reconciledLedger()
-        let full = try period.interval(containing: anchor, in: calendar.timeZone, fiscalYearStartMonth: fiscalMonth)
-        guard let tomorrow = calendar.dateInterval(of: .day, for: .now)?.end else { throw LedgerError.invalidDates }
-        let future = full.start >= tomorrow
-        let span = DateInterval(start: full.start, end: future ? full.end : min(full.end, tomorrow))
-        let current = try ledger.report(span)
-        if future { return Summary(interval: span, report: current, previous: nil, comparison: "Future records") }
-
-        // Compare a partial period to the same elapsed month and day, clamping
-        // at month end (e.g. March 31 versus February 28).
-        let start = try AccountingCalendar.monthStart(-monthCount, from: full.start, in: calendar)
-        var end = full.start
-        var label = periodTitle(start)
-        if span.end < full.end {
-            guard let day = calendar.date(byAdding: .month, value: -monthCount, to: span.end.addingTimeInterval(-1)),
-                  let cutoff = calendar.dateInterval(of: .day, for: day)?.end else { throw LedgerError.invalidDates }
-            end = min(cutoff, full.start)
-            label = start.formatted(dateStyle.month(.abbreviated).day()) + " – " + day.formatted(dateStyle.month(.abbreviated).day())
-        } else if period == .month {
-            label = start.formatted(dateStyle.month(.abbreviated).year())
-        }
-        return Summary(interval: span, report: current,
-                       previous: try? ledger.report(DateInterval(start: start, end: end)), comparison: label)
-    }
-
-    private func dashboard(_ summary: Summary, _ currency: String, _ codes: [String]) -> some View {
-        let span = summary.interval
-        let activities = activity(in: currency, span: span)
-        let recent = activities.filter { $0.date >= span.start && $0.date < span.end }
+    private func dashboard(_ summary: Summary, _ currency: String, _ codes: [String], _ data: OverviewData) -> some View {
         return VStack(alignment: .leading, spacing: 22) {
             metrics(summary, currency)
             Divider()
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 20) {
-                    trend(summary, currency, codes).frame(minWidth: 410)
+                    trend(summary, currency, codes, data.points).frame(minWidth: 410)
                     Divider()
-                    attention(summary, currency).frame(minWidth: 200, maxWidth: 245)
+                    attention(summary, currency, data).frame(minWidth: 200, maxWidth: 245)
                 }.fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 20) {
-                    trend(summary, currency, codes)
+                    trend(summary, currency, codes, data.points)
                     Divider()
-                    attention(summary, currency)
+                    attention(summary, currency, data)
                 }
             }
             Divider()
-            activityList(recent, currency)
-            if recent.isEmpty, let last = activities.first, last.date < span.start || last.date >= span.end {
-                Button("View \(periodTitle(last.date))") { anchor = last.date }.buttonStyle(.link)
+            activityList(data, currency)
+            if data.entries.isEmpty, let last = data.latest {
+                Button("View \(query.periodTitle(last))") { anchor = last }.buttonStyle(.link)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 18)
@@ -238,11 +203,11 @@ struct OverviewView: View {
         Text(title).font(.system(size: 21, weight: .bold)).accessibilityAddTraits(.isHeader)
     }
 
-    private func trend(_ summary: Summary, _ currency: String, _ codes: [String]) -> some View {
+    private func trend(_ summary: Summary, _ currency: String, _ codes: [String], _ points: [FlowPoint]) -> some View {
         let span = summary.interval
         let end = span.end.addingTimeInterval(-1)
+        let dateStyle = query.dateStyle
         let range = span.start.formatted(dateStyle.month(.abbreviated).day()) + " – " + end.formatted(dateStyle.month(.abbreviated).day().year())
-        let points = flowPoints(span, currency)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -270,53 +235,21 @@ struct OverviewView: View {
         }
     }
 
-    // Cumulative bank activity. Processor receipts enter cash only through their deposit.
-    private func flowPoints(_ span: DateInterval, _ currency: String) -> [FlowPoint] {
-        var incoming: [Date: Decimal] = [:], outgoing: [Date: Decimal] = [:]
-        func inside(_ date: Date) -> Bool { date >= span.start && date < span.end }
-        for item in snapshot.receipts where item.reference.source.kind == .directBank && item.gross.currency == currency && inside(item.receivedAt) {
-            incoming[calendar.startOfDay(for: item.receivedAt), default: 0] += item.net
-        }
-        for item in snapshot.payouts where item.bankAmount.currency == currency && inside(item.depositedAt) {
-            incoming[calendar.startOfDay(for: item.depositedAt), default: 0] += item.bankAmount.amount
-        }
-        for item in snapshot.expenses where item.money.currency == currency && inside(item.date) {
-            outgoing[calendar.startOfDay(for: item.date), default: 0] += item.money.amount
-        }
-        var points: [FlowPoint] = []
-        var deposits = Decimal.zero, expenses = Decimal.zero
-        var day = span.start
-        while day < span.end {
-            deposits += incoming[day, default: 0]
-            expenses += outgoing[day, default: 0]
-            guard let next = calendar.dateInterval(of: .day, for: day)?.end, next > day else { break }
-            if period == .month || next >= span.end || (period == .quarter && calendar.component(.weekday, from: next) == calendar.firstWeekday)
-                || (period == .year && calendar.component(.day, from: next) == 1) {
-                let style = period == .year ? dateStyle.month(.abbreviated) : dateStyle.month(.abbreviated).day()
-                points.append(FlowPoint(id: day.formatted(style), title: day.accountingDate(calendar),
-                                        deposits: deposits, expenses: expenses))
-            }
-            day = next
-        }
-        return points
-    }
-
-    private func attention(_ summary: Summary, _ currency: String) -> some View {
+    private func attention(_ summary: Summary, _ currency: String, _ data: OverviewData) -> some View {
         let span = summary.interval
-        let cutoff = min(span.end, calendar.startOfDay(for: .now))
-        let due = snapshot.overdueInvoices(before: cutoff, paidThroughExclusive: span.end, currency: currency)
+        let due = data.overdueCount
         let totals = summary.report.invoiceTotals[currency]
         return VStack(alignment: .leading, spacing: 12) {
             heading("Needs attention")
             if span.start <= Date.now {
                 HStack(spacing: 8) {
-                    if !due.isEmpty {
+                    if due > 0 {
                         Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
                     }
-                    Text(due.isEmpty ? "No overdue invoices" : "\(due.count) \(due.count == 1 ? "invoice" : "invoices") overdue")
+                    Text(due == 0 ? "No overdue invoices" : "\(due) \(due == 1 ? "invoice" : "invoices") overdue")
                         .font(.system(size: 16, weight: .semibold))
                 }
-                Button("Review invoices") { showOverdue(cutoff, span.end, currency) }.buttonStyle(.link)
+                Button("Review invoices") { showOverdue(data.cutoff, span.end, currency) }.buttonStyle(.link)
             }
             Divider()
             balance("Billed", totals?.invoiced ?? 0) { navigate(.invoices) }
@@ -341,8 +274,9 @@ struct OverviewView: View {
         }.buttonStyle(OverviewButtonStyle())
     }
 
-    private func activityList(_ rows: [Activity], _ currency: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func activityList(_ data: OverviewData, _ currency: String) -> some View {
+        let rows = data.entries
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 heading(showAll ? "Activity" : "Recent activity")
                 Spacer()
@@ -351,7 +285,7 @@ struct OverviewView: View {
                 }
             }
             if rows.isEmpty {
-                Text("No \(currency) activity for \(periodTitle(anchor)).").foregroundStyle(.secondary)
+                Text("No \(currency) activity for \(query.periodTitle(anchor)).").foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 10) {
                     Text("Date").frame(width: 94, alignment: .leading)
@@ -362,7 +296,7 @@ struct OverviewView: View {
                 }.font(.callout).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
                 LazyVStack(spacing: 0) {
                     ForEach(0..<(showAll ? rows.count : min(rows.count, 5)), id: \.self) { index in
-                        let entry = rows[index]
+                        let entry = activity(rows[index].source, in: data)
                         let signed = entry.kind == "Expense" ? -entry.money.amount : entry.money.amount
                         Divider()
                         Button { openRecord(entry.result) } label: {
@@ -393,37 +327,29 @@ struct OverviewView: View {
             .background(color.opacity(label == "—" ? 0 : 0.1), in: RoundedRectangle(cornerRadius: 5))
     }
 
-    private func activity(in currency: String, span: DateInterval) -> [Activity] {
-        let names = Dictionary(uniqueKeysWithValues: snapshot.companies.map { ($0.id, $0.name) })
-        let clients = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { ($0.id, names[$0.companyID] ?? "Unlinked client") })
-        var paid: [UUID: Decimal] = [:]
-        var rows = [Activity]()
-        for receipt in snapshot.receipts where receipt.gross.currency == currency {
-            if receipt.receivedAt < span.end { paid[receipt.invoiceID, default: 0] += receipt.gross.amount }
-            rows.append(Activity(date: receipt.receivedAt, title: (clients[receipt.invoiceID] ?? "Unlinked client") + " · " + receipt.reference.source.platform,
-                                 kind: "Payment", state: "Received", money: receipt.gross,
-                                 result: .init(page: .payments, title: receipt.reference.externalID, transaction: receipt.reference)))
-        }
-        let cutoff = min(span.end, calendar.startOfDay(for: .now))
-        for invoice in snapshot.invoices where invoice.total.currency == currency {
+    private func activity(_ source: OverviewData.Source, in data: OverviewData) -> Activity {
+        switch source {
+        case .payment(let index):
+            let receipt = data.snapshot.receipts[index]
+            return Activity(date: receipt.receivedAt, title: data.client(receipt.invoiceID) + " · " + receipt.reference.source.platform,
+                            kind: "Payment", state: "Received", money: receipt.gross,
+                            result: .init(page: .payments, title: receipt.reference.externalID, transaction: receipt.reference))
+        case .invoice(let index):
+            let invoice = data.snapshot.invoices[index]
             let title = invoice.number.map { "Invoice " + $0 } ?? "Invoice"
-            let received = paid[invoice.id, default: 0]
-            let state = invoice.isDraft ? "Draft" : received >= invoice.adjustedAmount(before: span.end) ? "Settled" :
-                invoice.due < cutoff ? "Overdue" : received > 0 ? "Partial" : "Issued"
-            rows.append(Activity(date: invoice.issued, title: title + " · " + (clients[invoice.id] ?? "Unlinked client"),
-                                 kind: "Invoice", state: state, money: invoice.total,
-                                 result: .init(page: .invoices, title: title, company: invoice.companyID, project: invoice.projectID, invoice: invoice.id)))
+            return Activity(date: invoice.issued, title: title + " · " + data.client(invoice.id),
+                            kind: "Invoice", state: data.state(invoice), money: invoice.total,
+                            result: .init(page: .invoices, title: title, company: invoice.companyID, project: invoice.projectID, invoice: invoice.id))
+        case .expense(let index):
+            let expense = data.snapshot.expenses[index]
+            return Activity(date: expense.date, title: expense.memo ?? expense.categoryName, kind: "Expense", state: "—",
+                            money: expense.money, result: .init(page: .expenses, title: expense.memo ?? "Expense", expense: expense.id))
+        case .payout(let index):
+            let payout = data.snapshot.payouts[index]
+            return Activity(date: payout.depositedAt, title: payout.reference.source.platform,
+                            kind: "Payout", state: "Deposited", money: payout.bankAmount,
+                            result: .init(page: .payouts, title: payout.reference.externalID, transaction: payout.reference))
         }
-        for expense in snapshot.expenses where expense.money.currency == currency {
-            rows.append(Activity(date: expense.date, title: expense.memo ?? expense.categoryName, kind: "Expense", state: "—",
-                                 money: expense.money, result: .init(page: .expenses, title: expense.memo ?? "Expense", expense: expense.id)))
-        }
-        for payout in snapshot.payouts where payout.bankAmount.currency == currency {
-            rows.append(Activity(date: payout.depositedAt, title: payout.reference.source.platform,
-                                 kind: "Payout", state: "Deposited", money: payout.bankAmount,
-                                 result: .init(page: .payouts, title: payout.reference.externalID, transaction: payout.reference)))
-        }
-        return rows.sorted { $0.date > $1.date }
     }
 }
 
@@ -436,14 +362,6 @@ private struct OverviewButtonStyle: ButtonStyle {
                         in: RoundedRectangle(cornerRadius: 5))
             .onHover { hovered = $0 }
     }
-}
-
-private struct FlowPoint: Identifiable {
-    let id: String
-    let title: String
-    let deposits: Decimal
-    let expenses: Decimal
-    var net: Decimal { deposits - expenses }
 }
 
 private struct FlowChart: View {

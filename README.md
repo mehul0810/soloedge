@@ -4,6 +4,16 @@ A Swift reporting core for an Apple Silicon Mac invoicing app. This prototype
 calculates invoice balances, reconciles platform receipts with bank deposits and
 reports monthly recurring revenue (MRR). It is not a finished app.
 
+## Working in 0.8.0
+
+- Press **⌘K** to find a command or screen. Use the arrow keys and Return to select a result.
+- In **Invoices**, use fixed prices or enter hours, days or units with a rate. Choose Classic, Navy or Graphite and check Preview. Business settings supply the logo for new invoices.
+- Open **Invoice tools → Recurring invoices** to review the current retainer term or repeat a numbered invoice monthly, quarterly or yearly. The next proposal appears after issuance. Saving a draft reserves that occurrence. There is no background posting or sending.
+- **Payment follow-ups** lists overdue numbered invoices. Review and copy a message or save an all-day Calendar file with the invoice number. Importing the file is a separate step.
+- Attach a JPEG, PNG or PDF to an expense and choose **Read receipt on this Mac**. Check the suggestions before applying them. Recognition uses the first PDF page. Raw recognition text stays out of the ledger. Duplicate warnings are advisory.
+- **Expenses → Renewals** shows upcoming charges and annual software estimates by currency. Confirm actual payments individually.
+- See the [Overview performance measurements](Verification/Performance.md) and [verification notes](Verification/PHASE-8.md).
+
 ## What the reports measure
 
 - Group invoices by company and project. Exclude drafts, track partial payments
@@ -133,8 +143,8 @@ record payments or contact a bank. If no retainers are recorded, MRR is unavaila
 Expand **More** for additional pages. Use the **Go** menu or ⌘1 through ⌘9 for Overview, Clients,
 Projects, Invoices, Retainers, Payments, Payouts, Expenses and Reports.
 Customize the toolbar from the View menu. Open Settings with ⌘, to check
-the accounting calendar. General lets you switch between Studio light and
-the system appearance for this session. Business & Tax keeps Save Changes
+the accounting calendar. General offers Studio light, Dark and Follow system. The selection stays
+on this Mac across profiles. Temporary test sessions keep their own selection. Business & Tax keeps Save Changes
 below the form. Backup & Sync manages encrypted copies of all profiles.
 In Reports, move by one month, quarter or year
 using the previous and next controls.
@@ -359,12 +369,13 @@ Their next explicit save or backup uses at least format 2.
 Billing details, invoice numbers and correction history require format 3.
 The first save with a category, repeat schedule or attached receipt uses
 format 4. GST documents, GST recorded on expenses and embedded invoice logos
-require format 5. Corrections retain that history. The per-ledger limit remains
+require format 5. Saving calculated lines, Navy or Graphite templates, or a recurring
+invoice occurrence requires format 6. Corrections retain that history. The per-ledger limit remains
 32 MiB. The combined encrypted vault is limited to 256 MiB.
 Keep a separate pre-upgrade backup for rollback. Older builds refuse newer
 formats and cannot include changes made since that backup.
 
-All five formats use decimal strings for money, UUIDs and structured transaction
+All six formats use decimal strings for money, UUIDs and structured transaction
 references for identity, and numeric dates measured in seconds since
 2001-01-01 00:00:00 UTC. Documents containing malformed records, unsupported
 versions, duplicate identities or invalid settlements are rejected. The

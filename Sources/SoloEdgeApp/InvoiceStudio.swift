@@ -96,6 +96,7 @@ struct InvoiceSummary: View {
             field("Project", project)
             field("Date", invoice.issued.accountingDate(printCalendar))
             field("Due", invoice.due.accountingDate(printCalendar))
+            if let template = invoice.details?.template { field("Template", template.rawValue.capitalized) }
             if let zone = invoice.issuanceZone, zone != accounting.timeZone.identifier {
                 Text("Printed dates use " + zone + ". Reports use " + accounting.timeZone.identifier + ".")
                     .font(.callout).foregroundStyle(.secondary)
@@ -111,9 +112,14 @@ struct InvoiceSummary: View {
                 ForEach(invoice.lines) { line in
                     Divider()
                     HStack(alignment: .firstTextBaseline) {
-                        Text(line.description)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(line.description)
+                            if let calculation = line.calculation {
+                                Text(calculation).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                        }.textSelection(.enabled)
                         Spacer()
-                        Text(line.amount.amount.displayAmount).monospacedDigit().textSelection(.enabled)
+                        Text(line.amount.decimalText).monospacedDigit().textSelection(.enabled)
                     }
                 }
             }

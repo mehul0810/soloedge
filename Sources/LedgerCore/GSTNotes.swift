@@ -97,11 +97,11 @@ extension InvoiceWorkspace {
               note.date <= Date.now else { throw GSTError.adjustment }
         let invoice = invoices[i]
         let updated = InvoiceDetails(seller: details.seller, billTo: details.billTo,
-                                     terms: details.terms, note: details.note, gst: gst, notes: invoice.gstNotes + [note], logo: details.logo)
+                                     terms: details.terms, note: details.note, gst: gst, notes: invoice.gstNotes + [note], logo: details.logo, template: details.template)
         invoices[i] = try Invoice(id: invoiceID, companyID: invoice.companyID, projectID: invoice.projectID,
                                   total: invoice.total, issued: invoice.issued, due: invoice.due,
                                   lines: invoice.lines, details: updated, number: invoice.number,
-                                  issuanceZone: invoice.issuanceZone)
+                                  issuanceZone: invoice.issuanceZone, billingCycle: invoice.billingCycle)
         try save(companies: snapshot.companies, projects: snapshot.projects, invoices: invoices)
     }
 }

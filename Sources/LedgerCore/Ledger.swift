@@ -52,12 +52,16 @@ public struct Invoice: Sendable, Codable, Equatable {
     public let details: InvoiceDetails?
     public let number: String?
     public let issuanceZone: String?
+    public let billingCycle: BillingCycle?
     private let storedLines: [InvoiceLine]?
     public var lines: [InvoiceLine] { storedLines ?? [] }
 
     public init(id: UUID, companyID: UUID, projectID: UUID, total: Money,
                 issued: Date, due: Date, isDraft: Bool = false, lines: [InvoiceLine] = [],
-                details: InvoiceDetails? = nil, number: String? = nil, issuanceZone: String? = nil) throws {
+                details: InvoiceDetails? = nil, number: String? = nil, issuanceZone: String? = nil,
+                billingCycle: BillingCycle? = nil) throws {
+        try billingCycle?.validate()
+        self.billingCycle = billingCycle
         if let logo = details?.logo { _ = try InvoiceLogo.image(logo) }
         if let issuanceZone {
             guard number != nil, TimeZone(identifier: issuanceZone) != nil else { throw LedgerError.invalidDates }

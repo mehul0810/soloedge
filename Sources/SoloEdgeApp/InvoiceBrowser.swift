@@ -31,6 +31,8 @@ struct InvoiceBrowser<Detail: View>: View {
     let open: (Invoice) -> Void
     let close: () -> Void
     @Environment(\.colorScheme) private var scheme
+    let recurring: () -> Void
+    let followUps: () -> Void
     let create: () -> Void
     @ViewBuilder let detail: () -> Detail
     @State private var selected = Set<UUID>()
@@ -109,6 +111,12 @@ struct InvoiceBrowser<Detail: View>: View {
                 if showList {
                     StudioHeader(title: "Invoices", subtitle: periodTitle) {
                         if filter.cutoff == nil { periodControls }
+                        Menu {
+                            Button("Recurring invoices…", action: recurring)
+                            Button("Payment follow-ups…", action: followUps)
+                        } label: { Label("Invoice tools", systemImage: "ellipsis.circle") }
+                        .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
+                        .help("Recurring invoices and payment follow-ups")
                         Button("New invoice", action: create).buttonStyle(StudioPrimary())
                     }
                 }

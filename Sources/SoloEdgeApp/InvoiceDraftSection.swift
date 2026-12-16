@@ -10,6 +10,7 @@ struct InvoiceDraftSection: View {
     @State private var initial: Fields
     private let editing: Bool
     private let copying: Bool
+    private let billingCycle: BillingCycle?
     private let snapshot: LedgerSnapshot
     private let initialProject: UUID
     @State private var projectID: UUID
@@ -22,9 +23,16 @@ struct InvoiceDraftSection: View {
         var id = UUID()
         var detail = ""
         var amount = ""
+        var unit: InvoiceUnit?
+        var quantity = ""
+        var rate = ""
 
         func invoiceLine(currency: String) throws -> InvoiceLine {
-            try InvoiceLine(id: id, description: detail, amount: Money(exactText: amount, currency: currency))
+            if let unit {
+                return try InvoiceLine(id: id, description: detail, quantity: quantity, unit: unit,
+                                       unitRate: Money(exactText: rate, currency: currency))
+            }
+            return try InvoiceLine(id: id, description: detail, amount: Money(exactText: amount, currency: currency))
         }
     }
 
@@ -41,10 +49,11 @@ struct InvoiceDraftSection: View {
         var terms = ""
         var note = ""
         var logo: Data?
+        var template: InvoiceTemplate = .classic
         var useGST = false
         var gst = GST()
 
-        init(original: Invoice?, editing: Bool, defaults: GSTDefaults) {
+        init(original: Invoice?, editing: Bool, proposedCycle: BillingCycle? = nil, defaults: GSTDefaults) {
             logo = original == nil ? defaults.logo : original?.details?.logo
             gst.supplier = defaults.gstin
             gst.sac = defaults.sac
@@ -60,6 +69,7 @@ struct InvoiceDraftSection: View {
                 useGST = true
             }
             currency = original.total.currency
+            template = original.details?.template ?? .classic
             issued = original.issued
             due = original.due
             seller = original.details?.seller ?? ""
@@ -69,7 +79,9 @@ struct InvoiceDraftSection: View {
             itemized = !original.lines.isEmpty
             if itemized {
                 lines = original.lines.map {
-                    DraftLine(id: editing ? $0.id : UUID(), detail: $0.description, amount: $0.amount.decimalText)
+                    DraftLine(id: editing ? $0.id : UUID(), detail: $0.description,
+                              amount: $0.unit == nil ? $0.amount.decimalText : "", unit: $0.unit,
+                              quantity: $0.quantity ?? "", rate: $0.unitRate?.decimalText ?? "")
                 }
             } else {
                 amount = original.total.decimalText
@@ -87,11 +99,12 @@ struct InvoiceDraftSection: View {
             if tax.isExport { tax.placeCode = "" }
             if tax.mode != .lut { tax.lut = "" }
             if !tax.hasRate { tax.rate = "" }
-            return InvoiceDetails(seller: seller, billTo: billTo, terms: terms, note: note, gst: useGST ? tax : nil, logo: logo)
+            return InvoiceDetails(seller: seller, billTo: billTo, terms: terms, note: note,
+                                  gst: useGST ? tax : nil, logo: logo, template: template)
         }
     }
 
-    init(snapshot: LedgerSnapshot, projectID: UUID, original: Invoice?, editing: Bool, defaults: GSTDefaults = .init(),
+    init(snapshot: LedgerSnapshot, projectID: UUID, original: Invoice?, editing: Bool, proposedCycle: BillingCycle? = nil, defaults: GSTDefaults = .init(),
          save: @escaping (Invoice) throws -> Void,
          showError: @escaping (any Error) -> Void) {
         self.snapshot = snapshot
@@ -102,6 +115,7 @@ struct InvoiceDraftSection: View {
         _form = State(initialValue: fields)
         _initial = State(initialValue: fields)
         self.editing = editing
+        self.billingCycle = editing ? original?.billingCycle : proposedCycle
         self.copying = original != nil && !editing
         self.save = save
         self.showError = showError
@@ -122,7 +136,8 @@ struct InvoiceDraftSection: View {
         let issue = editing && form.issued == initial.issued ? initial.issued : accounting.startOfDay(for: form.issued)
         let due = editing && dueDate == initial.due ? dueDate : accounting.startOfDay(for: dueDate)
         return try Invoice(id: invoiceID, companyID: project.companyID, projectID: project.id, total: total,
-                           issued: issue, due: due, isDraft: true, lines: lines, details: form.details)
+                           issued: issue, due: due, isDraft: true, lines: lines, details: form.details,
+                           billingCycle: billingCycle)
     }
 
     private var guidance: String {
@@ -132,6 +147,9 @@ struct InvoiceDraftSection: View {
                     return "Add a description to line \(index + 1)."
                 }
                 if (try? line.invoiceLine(currency: form.currency)) == nil {
+                    if line.unit != nil {
+                        return "Check line \(index + 1). Use a positive quantity and rate, a valid currency and fewer digits if needed."
+                    }
                     return "Check line \(index + 1) for a positive amount and a valid currency code."
                 }
             }
@@ -148,13 +166,19 @@ struct InvoiceDraftSection: View {
         return ""
     }
 
+    private var editorTitle: String {
+        if editing { return "Edit draft" }
+        if let billingCycle { return billingCycle.source == .retainer ? "Retainer draft" : "Recurring draft" }
+        return copying ? "Duplicate invoice" : "New invoice"
+    }
+
     var body: some View {
         let draft = try? validatedDraft()
         GeometryReader { geometry in
             let compact = geometry.size.width < 840
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    StudioSheetHeader(title: editing ? "Edit draft" : copying ? "Duplicate invoice" : "New invoice",
+                    StudioSheetHeader(title: editorTitle,
                                       subtitle: "Draft · " + form.issued.accountingDate(accounting), showsDivider: false)
                     if compact {
                         Picker("Invoice view", selection: $showPreview) {
@@ -199,9 +223,17 @@ struct InvoiceDraftSection: View {
             } else if let project = snapshot.projects.first(where: { $0.id == projectID }) {
                 Text((names[project.companyID] ?? "Client") + " · " + project.name)
             }
+            Picker("PDF template", selection: $form.template) {
+                ForEach(InvoiceTemplate.allCases, id: \.self) { template in
+                    Text(template.rawValue.capitalized).tag(template)
+                }
+            }.pickerStyle(.segmented)
         }
         Section("Charges") {
-            if copying {
+            if let billingCycle {
+                Text("Term length in months · \(billingCycle.months). Check dates and terms before saving.")
+                    .foregroundStyle(.secondary)
+            } else if copying {
                 Text("Check the copied dates and terms. The new draft has no payments or invoice number.")
                     .foregroundStyle(.secondary)
             }
@@ -223,7 +255,7 @@ struct InvoiceDraftSection: View {
                 .onChange(of: form.useGST) {
                     if form.useGST && !form.itemized {
                         form.itemized = true
-                        if form.lines.count == 1 && form.lines[0].amount.isEmpty {
+                        if form.lines.count == 1 && form.lines[0].amount.isEmpty && form.lines[0].unit == nil {
                             form.lines[0].amount = form.amount
                             form.lines[0].detail = form.note
                         }
@@ -271,10 +303,13 @@ struct InvoiceDraftSection: View {
 
     private func footer(_ draft: Invoice?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if (form.useGST || form.logo != nil) && !snapshot.requiresGSTFormat {
+            if (billingCycle != nil || draft?.requiresFormat6 == true) && !snapshot.requiresFormat6 {
+                Text("Saving upgrades this ledger to format 6. Older builds cannot open it. Keep a backup before saving.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if (form.useGST || form.logo != nil) && !snapshot.requiresGSTFormat && !snapshot.requiresFormat6 {
                 Text("Saving GST details or an invoice logo upgrades this ledger to format 5. Keep a backup for older builds.")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if !snapshot.requiresBillingFormat {
+            } else if !snapshot.requiresBillingFormat && !snapshot.requiresFormat6 {
                 Text("Saving uses format 3. Older builds cannot open it. Save a private backup first if you need to return to an older build.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -315,13 +350,30 @@ struct InvoiceDraftSection: View {
             if let binding = bindingForLine(line.id) {
                 TextField("Line \(index + 1) description", text: binding.detail, axis: .vertical).lineLimit(1...4)
                 HStack {
-                    TextField("Line \(index + 1) amount", text: binding.amount)
+                    Picker("Line \(index + 1) pricing", selection: binding.unit) {
+                        Text("Fixed").tag(InvoiceUnit?.none)
+                        ForEach(InvoiceUnit.allCases, id: \.self) { unit in
+                            Text(unit.rawValue.capitalized).tag(Optional(unit))
+                        }
+                    }
                     if form.lines.count > 1 {
                         Button("Remove line \(index + 1)", systemImage: "minus.circle") {
                             form.lines.removeAll { $0.id == line.id }
                         }
                         .labelStyle(.iconOnly).help("Remove line \(index + 1)")
                     }
+                }
+                if let unit = line.unit {
+                    TextField(unit.rawValue.capitalized, text: binding.quantity, prompt: Text("e.g. 8.5"))
+                        .accessibilityLabel("Line \(index + 1) \(unit.rawValue)")
+                    TextField("Rate per \(unit.singular)", text: binding.rate, prompt: Text("e.g. 75"))
+                        .accessibilityLabel("Line \(index + 1) rate")
+                    if let item = try? line.invoiceLine(currency: form.currency) {
+                        LabeledContent("Line \(index + 1) total", value: item.amount.currency + " " + item.amount.decimalText)
+                            .monospacedDigit().fontWeight(.semibold)
+                    }
+                } else {
+                    TextField("Line \(index + 1) amount", text: binding.amount)
                 }
             }
         }

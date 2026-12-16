@@ -192,11 +192,11 @@ struct CorrectionEditor: View {
                     TextField("Reason for correction", text: $fields.reason, axis: .vertical).lineLimit(2...5)
                 }
                 Section("Before you confirm") {
-                    if !fields.reverse && !fields.includedGST.isEmpty && !snapshot.requiresGSTFormat {
+                    if !fields.reverse && !fields.includedGST.isEmpty && !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat {
                         Text("Saving included GST requires format 5. Keep a backup for older builds.")
-                    } else if !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat && !fields.reverse && (fields.category != nil || fields.file != nil) {
+                    } else if !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat && !fields.reverse && (fields.category != nil || fields.file != nil) {
                         Text("This upgrades the ledger to format 4. Save a private backup first if you need an older build.")
-                    } else if !snapshot.requiresBillingFormat {
+                    } else if !snapshot.requiresFormat6 && !snapshot.requiresBillingFormat {
                         Text("This saves in format 3. Older builds cannot open it. Save a private backup first if you may need to roll back.")
                     }
                     Text(impact)
@@ -304,7 +304,7 @@ struct CorrectionEditor: View {
         case .invoice(let old):
             return .invoice(try Invoice(id: UUID(), companyID: old.companyID, projectID: old.projectID,
                                         total: old.total, issued: old.issued, due: old.due, isDraft: true,
-                                        lines: old.lines, details: old.details))
+                                        lines: old.lines, details: old.details, billingCycle: old.billingCycle))
         case .receipt(let old):
             let fee = fields.fee.trimmingCharacters(in: .whitespacesAndNewlines)
             return .receipt(try ClientReceipt(reference: old.reference, invoiceID: old.invoiceID, gross: money,

@@ -2,11 +2,24 @@ import Foundation
 import LedgerCore
 import SwiftUI
 
+private enum StudioAppearance: String {
+    case light, dark, system
+    var scheme: ColorScheme? {
+        switch self {
+        case .light: .light
+        case .dark: .dark
+        case .system: nil
+        }
+    }
+}
+
 @main
 struct SoloEdgeApp: App {
     @State private var zone = TimeZone.current
     @State private var ready = false
-    @State private var studioLight = true
+    @AppStorage("studio.appearance") private var savedAppearance = StudioAppearance.light
+    @State private var demoAppearance = StudioAppearance.light
+    private var appearance: Binding<StudioAppearance> { demo ? $demoAppearance : $savedAppearance }
     @State private var backups = BackupController(temporary: CommandLine.arguments.count > 1)
     @State private var business = BusinessProfile()
     @AppStorage("report.startMonth") private var fiscalMonth = 4
@@ -20,7 +33,7 @@ struct SoloEdgeApp: App {
                 WorkspaceView(profile: profile, location: location, business: $business, switchProfile: {
                     ready = false
                     active = nil
-                }, studioLight: $studioLight, zone: $zone, ready: $ready, fiscalMonth: demo ? $demoMonth : $fiscalMonth)
+                }, appearance: appearance, zone: $zone, ready: $ready, fiscalMonth: demo ? $demoMonth : $fiscalMonth)
                 .id(profile)
                 .environment(backups)
                 .task(id: ready) {
@@ -35,7 +48,7 @@ struct SoloEdgeApp: App {
                 }
             } else {
                 ProfileHome(testing: demo) { active = ($0, $1) }
-                    .preferredColorScheme(studioLight ? .light : nil)
+                    .preferredColorScheme(appearance.wrappedValue.scheme)
             }
         }
         .defaultSize(width: 1220, height: 790)
@@ -47,11 +60,12 @@ struct SoloEdgeApp: App {
                     StudioSheetHeader(title: "General", subtitle: "Appearance, accounting dates and financial year")
                     Form {
                         Section("Workspace") {
-                            Picker("Appearance", selection: $studioLight) {
-                                Text("Studio light").tag(true)
-                                Text("Follow system").tag(false)
+                            Picker("Appearance", selection: appearance) {
+                                Text("Studio light").tag(StudioAppearance.light)
+                                Text("Dark").tag(StudioAppearance.dark)
+                                Text("Follow system").tag(StudioAppearance.system)
                             }.pickerStyle(.segmented).fixedSize()
-                            Text("Appearance applies to this session.").font(.callout).foregroundStyle(.secondary)
+                            Text(demo ? "Applies to this session." : "Saved on this Mac across profiles.").font(.callout).foregroundStyle(.secondary)
                         }
                         AccountingSettings(zone: $zone, demo: demo)
                         Section("Reports") {
@@ -72,7 +86,7 @@ struct SoloEdgeApp: App {
                 }
             }.id(active?.0).frame(width: 670, height: 580).disabled(!ready)
                 .studioSurface()
-                .preferredColorScheme(studioLight ? .light : nil)
+                .preferredColorScheme(appearance.wrappedValue.scheme)
         }
     }
 }
@@ -85,9 +99,12 @@ private struct WorkspaceView: View {
     @Binding var business: BusinessProfile
     let switchProfile: () -> Void
     @State private var confirmingSwitch = false
-    @Binding var studioLight: Bool
+    @Binding var appearance: StudioAppearance
     @State private var page = WorkspacePage.overview
     @State private var searching = false
+    @State private var palette = false
+    @State private var recurring = false
+    @State private var followUps = false
     @State private var paymentDrafts: [UUID: PaymentEntry] = [:]
     @State private var invoiceFilter = InvoiceFilter()
     @AppStorage("invoice.status") private var lastStatus = InvoiceFilter.Status.all
@@ -97,6 +114,7 @@ private struct WorkspaceView: View {
         let id = UUID()
         var original: Invoice?
         var editing = false
+        var cycle: BillingCycle?
     }
     private struct CorrectionRequest: Identifiable {
         let id = UUID()
@@ -166,6 +184,7 @@ private struct WorkspaceView: View {
                         } else if page == .invoices {
                             InvoiceBrowser(snapshot: snapshot, fiscalMonth: fiscalMonth, filter: $invoiceFilter, focused: focusedInvoice,
                                            open: showInvoice, close: { record = nil },
+                                           recurring: { recurring = true }, followUps: { followUps = true },
                                            create: { startInvoice(snapshot) }) {
                                 content(snapshot)
                             }
@@ -192,16 +211,20 @@ private struct WorkspaceView: View {
                     .toolbar(id: "workspace") {
                         WorkspaceToolbar(actions: actions(snapshot), page: page)
                         ToolbarItem(id: "appearance") {
-                            Button("Use light appearance", systemImage: studioLight ? "sun.max" : "circle.lefthalf.filled") {
-                                studioLight.toggle()
-                            }.help(studioLight ? "Use system appearance" : "Use light appearance")
-                            .accessibilityLabel(studioLight ? "Use system appearance" : "Use light appearance")
+                            Menu {
+                                Picker("Appearance", selection: $appearance) {
+                                    Text("Studio light").tag(StudioAppearance.light)
+                                    Text("Dark").tag(StudioAppearance.dark)
+                                    Text("Follow system").tag(StudioAppearance.system)
+                                }
+                            } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }
+                            .help("Change appearance")
                         }
                     }
-                    .focusedSceneValue(\.workspaceActions, draft == nil && correction == nil && quickExpense == nil && !searching ? actions(snapshot) : nil)
+                    .focusedSceneValue(\.workspaceActions, draft == nil && correction == nil && quickExpense == nil && !searching && !palette && !recurring && !followUps ? actions(snapshot) : nil)
                 }
-                .preferredColorScheme(studioLight ? .light : nil)
-                .tint(studioLight ? InvoiceStudio.cobalt : Color.accentColor)
+                .preferredColorScheme(appearance.scheme)
+                .tint(appearance == .light ? InvoiceStudio.cobalt : Color.accentColor)
                 .id(recoveredURL)
                 .onChange(of: page) {
                     if record?.page != page { record = nil }
@@ -217,6 +240,14 @@ private struct WorkspaceView: View {
                     }
                 }
                 .frame(minWidth: 800, minHeight: 530)
+                .sheet(isPresented: $palette) { CommandPalette(actions: actions(snapshot)) }
+                .sheet(isPresented: $followUps) { FollowUpSheet(snapshot: snapshot) }
+                .sheet(isPresented: $recurring) {
+                    BillingReview(snapshot: snapshot, business: business) { proposal in
+                        recurring = false
+                        draft = DraftRequest(original: proposal.draft, cycle: proposal.cycle)
+                    }
+                }
                 .sheet(isPresented: $searching) {
                     RecordSearch(snapshot: snapshot, select: openRecord)
                 }
@@ -232,7 +263,7 @@ private struct WorkspaceView: View {
                     }, message: message)
                 }
                 .sheet(item: $quickExpense) { item in
-                    ExpenseEditor(entry: item, upgrade: !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat, message: message) { value in
+                    ExpenseEditor(entry: item, snapshot: snapshot, upgrade: !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat, message: message) { value in
                         try saveExpense(value)
                         quickExpense = nil
                     }
@@ -255,7 +286,7 @@ private struct WorkspaceView: View {
                     }.studioForm()
                 }
                 .studioSurface()
-                .preferredColorScheme(studioLight ? .light : nil)
+                .preferredColorScheme(appearance.scheme)
                 .frame(minWidth: 660, minHeight: 480)
             } else {
                 ProgressView("Opening ledger")
@@ -284,7 +315,8 @@ private struct WorkspaceView: View {
     private func actions(_ snapshot: LedgerSnapshot) -> WorkspaceActions {
         WorkspaceActions(newInvoice: { startInvoice(snapshot) },
                          newExpense: { quickExpense = ExpenseEntry() },
-                         search: { searching = true }, navigate: navigate)
+                         search: { searching = true }, palette: { palette = true },
+                         recurring: { recurring = true }, followUps: { followUps = true }, navigate: navigate)
     }
 
     private func showInvoice(_ invoice: Invoice) {
@@ -461,11 +493,11 @@ private struct WorkspaceView: View {
 
     private func draftEditor(_ snapshot: LedgerSnapshot, projectID: UUID, request: DraftRequest) -> some View {
         InvoiceDraftSection(snapshot: snapshot, projectID: projectID, original: request.original,
-                            editing: request.editing, defaults: business.invoiceDefaults) { invoice in
+                            editing: request.editing, proposedCycle: request.cycle, defaults: business.invoiceDefaults) { invoice in
             guard let details = invoice.details,
                   let saved = try model?.writeDraft(projectID: invoice.projectID, editing: request.editing ? invoice.id : nil,
                                                     total: invoice.total, lines: invoice.lines, issued: invoice.issued,
-                                                    due: invoice.due, details: details)
+                                                    due: invoice.due, details: details, billingCycle: request.cycle)
             else { throw InvoiceWorkspaceError.invalidProject }
             self.projectID = saved.projectID
             companyID = saved.companyID
