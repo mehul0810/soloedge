@@ -31,7 +31,7 @@ struct LedgerBackupSection: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { backupActions }
                 VStack(alignment: .leading, spacing: 10) { backupActions }
-            }.controlSize(.large)
+            }
             if busy { ProgressView("Checking private files…") }
             if let notice { Text(notice).textSelection(.enabled) }
             if let folder {
@@ -54,7 +54,7 @@ struct LedgerBackupSection: View {
         Section("Recovered workspaces") {
             Text("Preview a backup above to create a separate editable copy beside the original ledger. Check its records and accounting time zone before continuing. Restarting returns to the original launch location.")
                 .foregroundStyle(.secondary)
-            Button("Refresh Copies", action: refresh)
+            Button("Refresh Copies", action: refresh).buttonStyle(.studioSecondary)
             ForEach(copies) { item in
                 row(item, action: "Open Copy…") { selected = item.url }
             }
@@ -78,9 +78,9 @@ struct LedgerBackupSection: View {
 
     @ViewBuilder
     private var backupActions: some View {
-        Button("Save New Private Backup…", action: saveBackup).disabled(!canSave)
-        Button("Preview Backup File…") { choosingBackup = true }
-        Button("Browse Backup History…", action: browse)
+        Button("Save New Private Backup…", action: saveBackup).buttonStyle(.studioSecondary).disabled(!canSave)
+        Button("Preview Backup File…") { choosingBackup = true }.buttonStyle(.studioSecondary)
+        Button("Browse Backup History…", action: browse).buttonStyle(.studioSecondary)
     }
 
     private func refresh() {
@@ -95,7 +95,7 @@ struct LedgerBackupSection: View {
                 Text("Modified \(item.modified.formatted()) · \(item.size.formatted()) bytes").font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(action, action: perform).controlSize(.large)
+            Button(action, action: perform).buttonStyle(.studioSecondary)
         }.padding(.vertical, 4)
     }
 
@@ -173,7 +173,7 @@ struct LedgerBackupSection: View {
                 Text("Recover a separate, unencrypted copy in the launch folder. Open it under Recovered workspaces. Existing ledgers stay untouched.")
                     .foregroundStyle(.secondary)
                 HStack {
-                    Button("Close") { reviewing = false }.keyboardShortcut(.cancelAction)
+                    Button("Close") { reviewing = false }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("Recover Separate Copy") {
                         do {
@@ -185,7 +185,7 @@ struct LedgerBackupSection: View {
                         }
                         reviewing = false
                     }
-                    .buttonStyle(StudioPrimary())
+                    .buttonStyle(.studioPrimary)
                     if canRestore {
                         Button("Restore to New Ledger") {
                             do {
@@ -195,7 +195,7 @@ struct LedgerBackupSection: View {
                                 notice = "Could not restore to a new ledger. Existing files were not overwritten."
                             }
                             reviewing = false
-                        }
+                        }.buttonStyle(.studioSecondary)
                     }
                 }
             }.padding(.horizontal, 24).padding(.bottom, 20)

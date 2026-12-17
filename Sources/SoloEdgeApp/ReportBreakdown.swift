@@ -120,7 +120,7 @@ struct ReportBreakdown: View {
 
     @ViewBuilder private func more(_ count: Int) -> some View {
         if count > limit {
-            Button("Show more (\(count - limit) remaining)") { limit += 25 }
+            Button("Show more (\(count - limit) remaining)") { limit += 25 }.buttonStyle(.studioLink)
         }
     }
 

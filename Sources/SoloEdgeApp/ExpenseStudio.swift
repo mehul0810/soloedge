@@ -94,7 +94,7 @@ struct ExpenseTable: View {
                     Button("Date", systemImage: oldestFirst ? "arrow.up" : "arrow.down") {
                         oldestFirst.toggle()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.studioRow)
                     .accessibilityValue(oldestFirst ? "Oldest first" : "Newest first")
                     .frame(width: 92, alignment: .leading)
                     Text("Description").frame(maxWidth: .infinity, alignment: .leading)
@@ -154,7 +154,7 @@ struct ExpenseTable: View {
             .background(active ? Color.blue.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.studioRow)
         .overlay(alignment: .bottom) { if !active { Divider().padding(.horizontal, 9) } }
         .accessibilityLabel([date, expense.expenseLabel, expense.categoryName, code + " " + cost,
                              expense.receiptID == nil ? "No receipt" : "Receipt attached"].joined(separator: ", "))
@@ -176,7 +176,7 @@ struct ExpenseInspector: View {
             VStack(alignment: .leading, spacing: 0) {
                 if compact {
                     Button("Back to expenses", systemImage: "chevron.left", action: close)
-                        .buttonStyle(.link).keyboardShortcut("[").padding(.bottom, 18)
+                        .buttonStyle(.studioLink).keyboardShortcut("[").padding(.bottom, 18)
                 }
                 Text(expense.expenseLabel)
                     .font(.system(size: 22, weight: .bold)).textSelection(.enabled)
@@ -201,12 +201,12 @@ struct ExpenseInspector: View {
                     Text(receipt.name).lineLimit(2).truncationMode(.middle).help(receipt.name)
                         .font(.callout).foregroundStyle(.secondary).padding(.top, 15)
                     Button("View receipt") { preview = true }
-                        .buttonStyle(.link).padding(.vertical, 10)
+                        .buttonStyle(.studioLink).padding(.vertical, 10)
                         .sheet(isPresented: $preview) { ExpenseAttachmentPreview(file: receipt) }
                     SaveReceiptButton(file: receipt)
                 }
                 Button("Correct or Reverse Expense…", action: correct)
-                    .buttonStyle(.link).padding(.vertical, 20)
+                    .buttonStyle(.studioLink).padding(.vertical, 20)
             }
             .padding(.horizontal, 18).padding(.top, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -259,12 +259,12 @@ private struct ExpenseAttachmentPreview: View {
             }
             HStack {
                 if pages > 1 {
-                    Button("Previous") { page -= 1 }.disabled(page == 1 || loading)
+                    Button("Previous") { page -= 1 }.buttonStyle(.studioSecondary).disabled(page == 1 || loading)
                     Text("\(page) of \(pages)").monospacedDigit()
-                    Button("Next") { page += 1 }.disabled(page >= pages || loading)
+                    Button("Next") { page += 1 }.buttonStyle(.studioSecondary).disabled(page >= pages || loading)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.buttonStyle(StudioPrimary()).keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }.buttonStyle(.studioPrimary).keyboardShortcut(.cancelAction)
             }.studioFooter()
         }
         .studioSurface()

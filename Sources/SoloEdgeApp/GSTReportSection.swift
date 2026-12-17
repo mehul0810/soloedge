@@ -51,7 +51,7 @@ struct GSTReportSection: View {
                                 data += fields.joined(separator: ",") + "\r\n"
                             }
                             export(Data(data.utf8), filename: "GST-expenses.csv")
-                        }
+                        }.buttonStyle(.studioSecondary)
                     }
                 }
                 if !report.rows.isEmpty {
@@ -59,12 +59,12 @@ struct GSTReportSection: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Button("Export GSTR-1 details…") {
                         export(report.csv(timeZone: calendar.timeZone), filename: "GSTR-1-outward.csv")
-                    }
+                    }.buttonStyle(.studioSecondary)
                     Button("Export GSTR-3B summary…") {
                         do {
                             try export(report.summaryCSV(timeZone: calendar.timeZone), filename: "GSTR-3B-outward.csv")
                         } catch { notice = "Couldn’t total this month exactly. Review the source documents." }
-                    }
+                    }.buttonStyle(.studioSecondary)
                 }
                 if let notice { Text(notice) }
             } else { Text("Couldn’t calculate this period.") }

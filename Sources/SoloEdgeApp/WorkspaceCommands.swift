@@ -105,7 +105,7 @@ struct CommandPalette: View {
                     .onSubmit { if choices.indices.contains(selected) { choose(choices[selected]) } }
                     .onKeyPress(.downArrow) { selected = min(max(0, choices.count - 1), selected + 1); return .handled }
                     .onKeyPress(.upArrow) { selected = max(0, selected - 1); return .handled }
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Close") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
             }.padding()
             Divider()
             if choices.isEmpty {
@@ -119,7 +119,7 @@ struct CommandPalette: View {
                                     Label(command.id, systemImage: command.symbol)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(10).contentShape(Rectangle())
-                                }.buttonStyle(.plain).id(index)
+                                }.buttonStyle(.studioRow).id(index)
                                     .background(Color.accentColor.opacity(index == selected ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 8))
                                     .accessibilityAddTraits(index == selected ? .isSelected : [])
                             }

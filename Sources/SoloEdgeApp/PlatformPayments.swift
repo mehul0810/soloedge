@@ -29,7 +29,7 @@ struct PlatformReceiptForm: View {
             Button("Record Platform Receipt") {
                 if isDuplicate(entry.gross, entry.date) { confirming = true } else { record() }
             }
-            .buttonStyle(StudioPrimary())
+            .buttonStyle(.studioPrimary)
             .confirmationDialog("Another payment has this date and amount. Record a separate payment?",
                                 isPresented: $confirming) {
                 Button("Record Separate Payment", action: record)
@@ -87,7 +87,7 @@ struct PlatformSettlementSection: View {
                     TransactionSearch(prompt: "Find a payout, account, receipt or amount", query: $query)
                     if records.isEmpty {
                         Text("No matching payouts.").foregroundStyle(.secondary)
-                        Button("Clear Search") { query = "" }.buttonStyle(.link)
+                        Button("Clear Search") { query = "" }.buttonStyle(.studioLink)
                     }
                 }
             }
@@ -109,7 +109,7 @@ struct PlatformSettlementSection: View {
                 ForEach(rows, id: \.reference) { receipt in
                     ReceiptDetails(receipt: receipt, invoice: invoices[receipt.invoiceID]).textSelection(.enabled)
                 }
-                Button("Correct or Reverse Payout…") { correct(.payout(payout)) }
+                Button("Correct or Reverse Payout…") { correct(.payout(payout)) }.buttonStyle(.studioLink)
             }
         }
     }
@@ -233,7 +233,7 @@ private struct PayoutEditor: View {
         }), displayedComponents: .date)
         if selected.isEmpty, let deposit = try? Money(exactText: bankAmount, currency: bankCurrency),
            let matches = try? PayoutBreakdown.suggestion(pending: rows, deposit: deposit, on: date, calendar: accounting) {
-            Button("Select \(matches.count) matching receipts for review") { selected = matches }.buttonStyle(.link)
+            Button("Select \(matches.count) matching receipts for review") { selected = matches }.buttonStyle(.studioLink)
             Text("Matches by deposit date and net amount for one receipt, a pair or the full group. Check references against the statement.")
                 .font(.callout).foregroundStyle(.secondary)
         }
@@ -243,7 +243,7 @@ private struct PayoutEditor: View {
             Spacer()
             Button(selected.count == rows.count ? "Clear Selection" : "Select All") {
                 selected = selected.count == rows.count ? [] : Set(rows.map(\.reference))
-            }
+            }.buttonStyle(.studioLink)
         }
         .onChange(of: hasChanges, initial: true) { editing = hasChanges }
         ForEach(rows, id: \.reference) { receipt in
@@ -277,7 +277,7 @@ private struct PayoutEditor: View {
         }
         SettlementTotals(summary: summary, deposit: deposit).monospacedDigit()
         Button("Review Payout…") { confirming = true }
-            .buttonStyle(StudioPrimary())
+            .buttonStyle(.studioPrimary)
             .disabled(reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || deposit == nil ||
                       day == nil || (deposit?.currency == summary.currency && deposit?.amount != summary.net))
             .confirmationDialog("Record payout \(reference)?", isPresented: $confirming) {

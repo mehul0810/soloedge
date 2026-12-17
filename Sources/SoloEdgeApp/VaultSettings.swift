@@ -31,19 +31,19 @@ struct VaultSettings: View {
                     if controller.busy { ProgressView("Checking backups…") }
                     HStack {
                         Button(controller.hasKey ? "Change Folders…" : "Set Up Backup…") { configuring = true }
-                            .buttonStyle(StudioPrimary())
+                            .buttonStyle(.studioPrimary)
                         if controller.hasKey {
                             Button("Back Up Now") {
                                 Task { await controller.run(root: root, settings: settings, manual: true) }
-                            }
-                            Button("History…") { history = true }.disabled(controller.destinations.isEmpty)
+                            }.buttonStyle(.studioSecondary)
+                            Button("History…") { history = true }.buttonStyle(.studioSecondary).disabled(controller.destinations.isEmpty)
                         }
                     }.disabled(controller.busy)
                 }
                 Section("Backup schedule") {
                     LabeledContent("Automatic backup", value: controller.automatic ? "On" : "Off")
                     if controller.automatic {
-                        Button("Pause Automatic Backups") { controller.pause() }.disabled(controller.busy)
+                        Button("Pause Automatic Backups") { controller.pause() }.buttonStyle(.studioSecondary).disabled(controller.busy)
                     }
                     Text("While a profile is open, SoloEdge checks for changes every minute. Check Finder for iCloud Drive or Google Drive upload status. Local verification cannot confirm a cloud upload.")
                         .foregroundStyle(.secondary)
@@ -89,7 +89,7 @@ private struct VaultSetup: View {
                         HStack {
                             Text(url.path).lineLimit(2).truncationMode(.middle)
                             Spacer()
-                            Button("Remove") { folders.removeAll { $0 == url } }
+                            Button("Remove") { folders.removeAll { $0 == url } }.buttonStyle(.studioDestructive)
                         }
                     }
                     if folders.count < 2 {
@@ -100,7 +100,7 @@ private struct VaultSetup: View {
                             panel.canChooseFiles = false
                             panel.prompt = "Choose Backup Folder"
                             if panel.runModal() == .OK, let url = panel.url, !folders.contains(url) { folders.append(url) }
-                        }
+                        }.buttonStyle(.studioSecondary)
                     }
                     if controller.missingCount > 0 {
                         Toggle("Remove unavailable folders from the schedule when saving", isOn: $confirmMissing)
@@ -135,7 +135,7 @@ private struct VaultSetup: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                 Button("Save and Back Up") {
                     do {
                         try controller.configure(folders: folders, root: root,
@@ -143,7 +143,7 @@ private struct VaultSetup: View {
                         dismiss()
                         Task { await controller.run(root: root, settings: settings, manual: true) }
                     } catch { self.error = error.localizedDescription }
-                }.buttonStyle(StudioPrimary()).keyboardShortcut(.defaultAction)
+                }.buttonStyle(.studioPrimary).keyboardShortcut(.defaultAction)
                     .disabled(folders.isEmpty || ((!controller.hasKey || replaceKey) && !acknowledged) ||
                               (controller.missingCount > 0 && !confirmMissing))
             }
@@ -180,7 +180,7 @@ private struct VaultHistory: View {
                         Spacer()
                         Text(controller.recommended.contains(url) ? "Recommended" : "Additional")
                             .foregroundStyle(controller.recommended.contains(url) ? InvoiceStudio.cobalt : Color.secondary)
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.studioSecondary)
                     }
                 }.listStyle(.plain).overlay {
                     if controller.history.isEmpty && !controller.busy {
@@ -191,7 +191,7 @@ private struct VaultHistory: View {
             .padding(.horizontal, 24).padding(.top, 16)
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }.buttonStyle(StudioPrimary()).keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.buttonStyle(.studioPrimary).keyboardShortcut(.defaultAction)
             }
             .studioFooter()
         }

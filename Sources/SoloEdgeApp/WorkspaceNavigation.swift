@@ -36,12 +36,15 @@ struct AccountingSettings: View {
             LabeledContent("Current time zone", value: zone.identifier)
             Picker("Accounting time zone", selection: Binding(get: { proposed ?? zone.identifier },
                                                               set: { proposed = $0 })) {
-                ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0) }
+                ForEach(AccountingCalendar.timeZoneChoices(including: zone), id: \.self) { identifier in
+                    Text(verbatim: identifier).tag(identifier)
+                }
             }
+            .onChange(of: zone.identifier) { proposed = nil }
             Text(demo ? "Changes apply only to this demo session." :
                     "Saved on this Mac. When restoring a backup elsewhere, select this same zone before importing payments.")
                 .foregroundStyle(.secondary)
-            Button("Change Time Zone…") { confirming = true }
+            Button("Change Time Zone…") { confirming = true }.buttonStyle(.studioSecondary)
                 .disabled(proposed == nil || proposed == zone.identifier)
                 .confirmationDialog("Use \(proposed ?? zone.identifier) for accounting?", isPresented: $confirming) {
                     Button("Change Time Zone") {
@@ -99,7 +102,7 @@ struct ReceiptHistory: View {
                 Text(snapshot.receipts.isEmpty ? "Record your first payment from an issued invoice." : "No matching payments.")
                     .foregroundStyle(.secondary)
                 if !snapshot.receipts.isEmpty && selection == nil {
-                    Button("Clear Filters") { query = ""; source = nil }.buttonStyle(.link)
+                    Button("Clear Filters") { query = ""; source = nil }.buttonStyle(.studioLink)
                 }
             }
         } else {
@@ -122,7 +125,7 @@ struct ReceiptHistory: View {
                 if let payout = payouts[receipt.reference] {
                     Text("Reverse payout \(payout) in Payouts before changing this payment.").textSelection(.enabled)
                 } else {
-                    Button("Correct or Reverse Payment…") { correct(.receipt(receipt)) }.controlSize(.large)
+                    Button("Correct or Reverse Payment…") { correct(.receipt(receipt)) }.buttonStyle(.studioLink)
                 }
             }
         }
@@ -213,7 +216,7 @@ struct RecordSearch: View {
                 }, open: {
                     if matches.indices.contains(selected) { select(matches[selected]) }
                 })
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Close") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
             ScrollViewReader { proxy in
@@ -268,7 +271,7 @@ struct RecordSearch: View {
             .background(Color.accentColor.opacity(highlighted ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.studioRow)
         .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 

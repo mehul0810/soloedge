@@ -1,21 +1,5 @@
 import SwiftUI
 
-struct StudioPrimary: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18).frame(minHeight: 38)
-            .background(LinearGradient(colors: [InvoiceStudio.cobalt, InvoiceStudio.emphasis],
-                                       startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 10))
-            .brightness(configuration.isPressed ? -0.1 : 0)
-            .opacity(enabled ? 1 : 0.5)
-            .contentShape(Rectangle())
-    }
-}
-
 struct StudioHeader<Controls: View>: View {
     let title: String
     let subtitle: String
@@ -90,7 +74,7 @@ struct StudioSidebar: View {
                 }.padding(.horizontal, 12).frame(height: 36)
                     .background(.background.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)))
-            }.buttonStyle(.plain).padding(.horizontal, 4).help("Switch profile · " + profile)
+            }.buttonStyle(.studioRow).padding(.horizontal, 4).help("Switch profile · " + profile)
                 .accessibilityLabel("Switch Profile, " + profile)
             ScrollView {
                 VStack(spacing: 3) {
@@ -101,11 +85,11 @@ struct StudioSidebar: View {
                 }
             }
             if let backupWarning {
-                Button("Backup needs attention", action: settings).buttonStyle(.link).help(backupWarning)
+                Button("Backup needs attention", action: settings).buttonStyle(.studioLink).help(backupWarning)
             }
             Button(action: settings) {
                 row("Settings", symbol: "gearshape", selected: false)
-            }.buttonStyle(.plain).padding(.bottom, 10)
+            }.buttonStyle(.studioRow).padding(.bottom, 10)
         }
         .padding(.horizontal, 10)
         .background(scheme == .light ? Color(red: 0.93, green: 0.95, blue: 0.975) : Color(nsColor: .windowBackgroundColor))
@@ -116,7 +100,7 @@ struct StudioSidebar: View {
         ForEach(pages, id: \.self) { item in
             Button { page = item } label: {
                 row(item.rawValue, symbol: item.symbol, selected: page == item)
-            }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected : [])
+            }.buttonStyle(.studioRow).accessibilityAddTraits(page == item ? .isSelected : [])
         }
     }
 

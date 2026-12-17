@@ -11,9 +11,9 @@ struct ExpenseReceiptControl: View {
     var body: some View {
         if let file {
             LabeledContent("Receipt", value: file.name)
-            Button("Remove Attachment") { self.file = nil }
+            Button("Remove Attachment") { self.file = nil }.buttonStyle(.studioDestructive)
         }
-        Button(file == nil ? "Attach Receipt…" : "Replace Receipt…") { choosing = true }
+        Button(file == nil ? "Attach Receipt…" : "Replace Receipt…") { choosing = true }.buttonStyle(.studioSecondary)
             .fileImporter(isPresented: $choosing, allowedContentTypes: [.pdf, .jpeg, .png]) { result in
                 do {
                     let url = try result.get()
@@ -66,7 +66,7 @@ struct SaveReceiptButton: View {
                     notice = "Choose a new filename with the same extension in a writable folder."
                 }
             }
-        }
+        }.buttonStyle(.studioSecondary)
         if let notice { Text(notice).foregroundStyle(.secondary) }
     }
 }

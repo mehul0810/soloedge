@@ -24,7 +24,7 @@ struct GSTNoteSection: View {
                     .font(.headline).monospacedDigit()
             }
             ForEach(invoice.gstNotes) { item in
-                Button("Export \(item.kind.rawValue.lowercased()) \(item.number)…") { export(item) }.buttonStyle(.link)
+                Button("Export \(item.kind.rawValue.lowercased()) \(item.number)…") { export(item) }.buttonStyle(.studioLink)
             }
             DisclosureGroup("Issue a credit or debit note") {
                 Picker("Document", selection: $kind) {
@@ -42,7 +42,7 @@ struct GSTNoteSection: View {
                         base.currency + " " + calculated.gross.displayAmount
                     Text(effect).font(.headline).monospacedDigit()
                     Button("Review Note…") { confirm = true }
-                        .buttonStyle(StudioPrimary())
+                        .buttonStyle(.studioPrimary)
                         .disabled(item.number.isEmpty || item.reason.isEmpty)
                         .confirmationDialog(effect + "?", isPresented: $confirm) {
                             Button("Issue Note") {

@@ -328,7 +328,7 @@ struct InvoiceDraftSection: View {
                 Spacer()
                 Button("Cancel") {
                     if form != initial || projectID != initialProject { discarding = true } else { dismiss() }
-                }
+                }.buttonStyle(.studioSecondary)
                 .keyboardShortcut(.cancelAction)
                 .confirmationDialog("Discard unsaved changes?", isPresented: $discarding) {
                     Button("Discard Changes", role: .destructive) { dismiss() }
@@ -337,7 +337,7 @@ struct InvoiceDraftSection: View {
                     guard let draft else { return }
                     do { try save(draft) } catch { showError(error) }
                 }
-                .buttonStyle(StudioPrimary())
+                .buttonStyle(.studioPrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(draft == nil || (editing && form == initial))
             }
@@ -359,7 +359,7 @@ struct InvoiceDraftSection: View {
                     if form.lines.count > 1 {
                         Button("Remove line \(index + 1)", systemImage: "minus.circle") {
                             form.lines.removeAll { $0.id == line.id }
-                        }
+                        }.buttonStyle(.studioIcon)
                         .labelStyle(.iconOnly).help("Remove line \(index + 1)")
                     }
                 }
@@ -377,7 +377,7 @@ struct InvoiceDraftSection: View {
                 }
             }
         }
-        Button("Add Line") { form.lines.append(DraftLine()) }.buttonStyle(.link)
+        Button("Add Line") { form.lines.append(DraftLine()) }.buttonStyle(.studioLink)
         if let total = try? InvoiceLine.total(for: form.makeLines()) {
             LabeledContent(form.useGST ? "Service value" : "Invoice total", value: "\(total.currency) \(total.decimalText)")
                 .font(.headline).monospacedDigit()

@@ -34,7 +34,7 @@ struct FollowUpSheet: View {
                     }
                 }.studioForm()
             }
-            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }.studioFooter()
+            HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(.studioPrimary).keyboardShortcut(.cancelAction) }.studioFooter()
         }.frame(width: 610, height: 510).studioSurface()
         .task {
             do { items = try snapshot.followUps(at: .now, calendar: calendar) }
@@ -58,7 +58,7 @@ private struct FollowUpEditor: View {
                 let board = NSPasteboard.general
                 board.clearContents()
                 status = board.setString(message, forType: .string) ? "Message copied." : "Couldn’t copy the message."
-            }
+            }.buttonStyle(.studioSecondary)
             Spacer()
             DatePicker("Follow up", selection: $date, displayedComponents: .date)
             Button("Save .ics…") {
@@ -71,7 +71,7 @@ private struct FollowUpEditor: View {
                     try item.calendarFile(on: date, calendar: calendar).write(to: destination, options: .withoutOverwriting)
                     status = "Calendar file saved."
                 } catch { status = "Choose a new filename in a writable folder." }
-            }
+            }.buttonStyle(.studioSecondary)
         }
         Text(status.isEmpty ? "Review before copying. SoloEdge doesn’t send email." : status)
             .font(.callout).foregroundStyle(.secondary)

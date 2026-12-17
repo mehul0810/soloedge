@@ -47,7 +47,7 @@ struct ExpenseScanReview: View {
                 }
             }.studioForm()
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Apply selected") {
                     guard let values = suggestions, entry.receipt?.id == receipt.id else { return }
@@ -60,7 +60,7 @@ struct ExpenseScanReview: View {
                     }
                     if category { entry.category = values.category }
                     dismiss()
-                }.buttonStyle(StudioPrimary()).disabled(!(merchant || date || amount || category))
+                }.buttonStyle(.studioPrimary).disabled(!(merchant || date || amount || category))
             }.studioFooter()
         }.studioSurface().frame(width: 510, height: 430)
         .task {

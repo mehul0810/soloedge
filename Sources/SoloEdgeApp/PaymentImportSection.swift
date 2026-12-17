@@ -25,10 +25,10 @@ struct PaymentImportSection: View {
 
     var body: some View {
         Section("Import invoice payments") {
-            Button("Match Platform Payments…") { providers = true }.buttonStyle(StudioPrimary())
+            Button("Match Platform Payments…") { providers = true }.buttonStyle(.studioPrimary)
             Text("PayPal, Stripe, Razorpay, Wise, WooCommerce and Freemius · Review before importing.")
                 .font(.callout).foregroundStyle(.secondary)
-            Button("Preview Generic Payment CSV…") { choosingFile = true }.controlSize(.large)
+            Button("Preview Generic Payment CSV…") { choosingFile = true }.buttonStyle(.studioSecondary)
             Text("Match issued invoices by invoice ID. Nothing is added until you confirm the preview.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -90,7 +90,7 @@ struct PaymentImportSection: View {
                     Divider()
                     HStack {
                         Spacer()
-                        Button("Cancel") { reviewing = nil }.keyboardShortcut(.cancelAction)
+                        Button("Cancel") { reviewing = nil }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                         Button(preview.readyCount == 1 ? "Import 1 Payment" : "Import \(preview.readyCount) Payments") {
                             do {
                                 guard review.zone == accounting.timeZone else { throw PaymentCSVError.stalePreview }
@@ -101,7 +101,7 @@ struct PaymentImportSection: View {
                             }
                             reviewing = nil
                         }
-                        .buttonStyle(StudioPrimary())
+                        .buttonStyle(.studioPrimary)
                         .disabled(preview.hasErrors || preview.readyCount == 0 || (!preview.possibleDuplicates.isEmpty && !confirmed))
                     }
                 }.padding(.horizontal, 22).padding(.bottom, 16)

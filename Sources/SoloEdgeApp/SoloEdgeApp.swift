@@ -193,7 +193,7 @@ private struct WorkspaceView: View {
                                 HStack {
                                     Text("Showing one matching record").foregroundStyle(.secondary)
                                     Spacer()
-                                    Button("Show All") { record = nil }
+                                    Button("Show All") { record = nil }.buttonStyle(.studioLink)
                                 }.padding(.horizontal).padding(.top, 12)
                             }
                             if page == .expenses || page == .reports {
@@ -281,7 +281,7 @@ private struct WorkspaceView: View {
                             Label(failure, systemImage: "exclamationmark.triangle")
                             if demoMode { Text("Disposable demo workspace. Recovered copies are temporary.") }
                         }
-                        Button("Back to Profiles", action: switchProfile).buttonStyle(StudioPrimary())
+                        Button("Back to Profiles", action: switchProfile).buttonStyle(.studioPrimary)
                         if let recovery { backupSection(recovery, canSave: false) }
                     }.studioForm()
                 }
@@ -375,25 +375,25 @@ private struct WorkspaceView: View {
         switch page {
         case .payments:
             StudioHeader(title: page.rawValue, subtitle: snapshot.receipts.count == 1 ? "1 recorded payment" : snapshot.receipts.count.formatted() + " recorded payments") {
-                Button("Import payments…") { page = .transfers }.controlSize(.large)
+                Button("Import payments…") { page = .transfers }.buttonStyle(.studioSecondary)
                 Button("Record payment") { page = .invoices }
-                    .buttonStyle(StudioPrimary()).help("Select an invoice to record a payment")
+                    .buttonStyle(.studioPrimary).help("Select an invoice to record a payment")
             }
         case .payouts:
             StudioHeader(title: page.rawValue, subtitle: "Match platform receipts to bank deposits") {
-                Button("View payments") { page = .payments }.buttonStyle(StudioPrimary())
+                Button("View payments") { page = .payments }.buttonStyle(.studioPrimary)
             }
         case .retainers:
             StudioHeader(title: page.rawValue, subtitle: "Recurring terms and renewals") {
-                Button("View projects") { page = .projects }.controlSize(.large)
+                Button("View projects") { page = .projects }.buttonStyle(.studioSecondary)
             }
         case .transfers:
             StudioHeader(title: page.rawValue, subtitle: "Payment imports and ledger recovery") {
-                Button("Open Settings…") { openSettings() }.buttonStyle(StudioPrimary())
+                Button("Open Settings…") { openSettings() }.buttonStyle(.studioPrimary)
             }
         case .corrections:
             StudioHeader(title: page.rawValue, subtitle: "Corrections, replacements and reversals") {
-                Button("Find a record") { searching = true }.buttonStyle(StudioPrimary())
+                Button("Find a record") { searching = true }.buttonStyle(.studioPrimary)
             }
         default: EmptyView()
         }
@@ -420,7 +420,7 @@ private struct WorkspaceView: View {
                 }
                 .disabled(companyID == nil)
                 if projectID == nil {
-                    Button("Set Up a Project") { page = snapshot.companies.isEmpty ? .clients : .projects }
+                    Button("Set Up a Project") { page = snapshot.companies.isEmpty ? .clients : .projects }.buttonStyle(.studioPrimary)
                 }
             }
             if let projectID {
@@ -771,19 +771,19 @@ private struct SavedInvoiceRow: View {
             }
             HStack {
                 if !invoice.isDraft, invoice.number != nil {
-                    Button("Export PDF Preview…", action: exportPreview)
+                    Button("Export PDF Preview…", action: exportPreview).buttonStyle(.studioSecondary)
                 }
-                Button("Duplicate…", action: duplicate)
+                Button("Duplicate…", action: duplicate).buttonStyle(.studioSecondary)
             }
             if invoice.isDraft {
                 HStack {
-                    Button("Edit Draft…", action: edit).buttonStyle(.link)
-                    Button("Discard Draft…", action: correct)
+                    Button("Edit Draft…", action: edit).buttonStyle(.studioSecondary)
+                    Button("Discard Draft…", action: correct).buttonStyle(.studioDestructive)
                 }
                 if invoice.details?.isComplete == true {
                     TextField("Invoice number", text: Binding(get: { proposedNumber }, set: { entry.invoiceNumber = $0 })).textFieldStyle(.roundedBorder)
                     Button("Mark as Issued") { confirmIssuing = true }
-                        .buttonStyle(StudioPrimary())
+                        .buttonStyle(.studioPrimary)
                         .disabled(proposedNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .confirmationDialog("Issue \(proposedNumber)?", isPresented: $confirmIssuing) {
                             Button("Mark as Issued") { markIssued(proposedNumber) }
@@ -800,7 +800,7 @@ private struct SavedInvoiceRow: View {
                 } else {
                     Text("Legacy invoice without a number. Only a preview is available.").foregroundStyle(.secondary)
                 }
-                Button("Void or Replace Invoice…", action: correct)
+                Button("Void or Replace Invoice…", action: correct).buttonStyle(.studioDestructive)
                     .disabled(!receipts.isEmpty || !invoice.gstNotes.isEmpty)
                 if !receipts.isEmpty {
                     Text("Reverse attached payments in Payments before voiding this invoice.").foregroundStyle(.secondary)
@@ -825,7 +825,7 @@ private struct SavedInvoiceRow: View {
                     Text("Bank payment").font(.headline)
                     HStack {
                         TextField("Bank payment amount (\(invoice.total.currency))", text: $entry.amount)
-                        Button("Use Balance") { entry.amount = outstanding.description }
+                        Button("Use Balance") { entry.amount = outstanding.description }.buttonStyle(.studioLink)
                             .help("Fill the outstanding amount without recording a payment")
                     }
                     TextField("Bank reference (optional)", text: $entry.reference)
@@ -835,7 +835,7 @@ private struct SavedInvoiceRow: View {
                             confirmPayment = true
                         } else { savePayment() }
                     }
-                    .buttonStyle(StudioPrimary())
+                    .buttonStyle(.studioPrimary)
                     .disabled(entry.amount.isEmpty)
                     .confirmationDialog("Another payment has this date and amount. Record a separate payment?",
                                         isPresented: $confirmPayment) {

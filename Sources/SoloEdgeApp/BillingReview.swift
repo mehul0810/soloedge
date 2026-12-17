@@ -67,7 +67,7 @@ struct BillingReview: View {
                                 Text(proposal.cycle.source == .retainer ? "Retainer" : "Recurring invoice")
                                 Text(proposal.draft.issued, style: .date)
                                 Spacer()
-                                Button("Review draft…") { review(proposal) }
+                                Button("Review draft…") { review(proposal) }.buttonStyle(.studioSecondary)
                             }
                             if proposal.possibleDuplicate {
                                 Label("Same project and amount already invoiced or drafted this month.", systemImage: "exclamationmark.triangle")
@@ -79,7 +79,7 @@ struct BillingReview: View {
                     Text("Saving a recurring draft uses format 6. Keep a backup for older builds.").foregroundStyle(.secondary)
                 }
             }.studioForm()
-            HStack { Spacer(); Button("Close") { dismiss() }.keyboardShortcut(.cancelAction) }.studioFooter()
+            HStack { Spacer(); Button("Close") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction) }.studioFooter()
         }.frame(width: 620, height: 520).studioSurface()
         .onAppear(perform: refresh).onChange(of: selected) { refresh() }.onChange(of: months) { refresh() }
     }

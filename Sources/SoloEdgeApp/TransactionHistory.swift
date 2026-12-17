@@ -28,7 +28,7 @@ struct TransactionHistory<Record, ID: Hashable, Detail: View>: View {
                             .background(active ? InvoiceStudio.cobalt.opacity(0.11) : .clear,
                                         in: RoundedRectangle(cornerRadius: 9))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.studioRow)
                     .help(active ? "Hide details" : "Show details")
                     .accessibilityAddTraits(active ? .isSelected : [])
                     .contextMenu {
@@ -40,7 +40,7 @@ struct TransactionHistory<Record, ID: Hashable, Detail: View>: View {
                 }
             }
             if records.count > limit {
-                Button("Show More (\(records.count - limit) remaining)") { limit += 30 }.buttonStyle(.link)
+                Button("Show More (\(records.count - limit) remaining)") { limit += 30 }.buttonStyle(.studioLink)
             }
         } header: {
             HStack {
@@ -126,7 +126,7 @@ struct TransactionSearch: View {
             TextField(prompt, text: $query).textFieldStyle(.plain).focused($focused)
             if !query.isEmpty {
                 Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                    .labelStyle(.iconOnly).buttonStyle(.studioIcon).foregroundStyle(.secondary)
                     .help("Clear search")
             }
         }.padding(.horizontal, 10).frame(minHeight: 34)

@@ -36,7 +36,7 @@ struct RetainerSection: View {
                         Text("Ended").tag(Optional(Retainer.Status.ended))
                     }.pickerStyle(.segmented).labelsHidden().controlSize(.large)
                     Spacer()
-                    Button(creating ? "Hide Form" : "New Retainer") { creating.toggle() }.buttonStyle(.link)
+                    Button(creating ? "Hide Form" : "New Retainer") { creating.toggle() }.buttonStyle(.studioLink)
                 }
             }
         }
@@ -66,7 +66,7 @@ struct RetainerSection: View {
                         status = nil
                     }
                 }
-                .buttonStyle(StudioPrimary())
+                .buttonStyle(.studioPrimary)
                 .disabled(amount.isEmpty || currency.isEmpty || (hasEnd && calendarDayInvalid))
                 if hasEnd && calendarDayInvalid {
                     Text("Choose a first inactive date after the start date.").foregroundStyle(.secondary)
@@ -86,7 +86,7 @@ struct RetainerSection: View {
             let dates = Dictionary(uniqueKeysWithValues: retainers.map { ($0.id, reviewDate($0, today)) })
             let visible = retainers.filter { status == nil || status == $0.status(at: .now) }
             if visible.isEmpty && status != nil && !retainers.isEmpty {
-                Button("No matching terms. Show All") { status = nil }.buttonStyle(.link)
+                Button("No matching terms. Show All") { status = nil }.buttonStyle(.studioLink)
             }
             ForEach(visible.sorted { dates[$0.id, default: .distantFuture] < dates[$1.id, default: .distantFuture] }, id: \.id) { item in
                 let state = item.status(at: .now)
@@ -124,7 +124,7 @@ struct RetainerSection: View {
                         }
                         Spacer()
                         Button("Correct or Reverse Retainer…") { correct(.retainer(item)) }
-                    }.buttonStyle(.link)
+                    }.buttonStyle(.studioLink)
                 }
                 .padding(.vertical, 6)
             }
@@ -239,9 +239,9 @@ private struct RetainerChangeSheet: View {
             }.studioForm()
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                 Button(renewing ? "Renew Retainer…" : "End Retainer…") { confirming = true }
-                    .buttonStyle(StudioPrimary())
+                    .buttonStyle(.studioPrimary)
                     .keyboardShortcut(.defaultAction)
                     .confirmationDialog(impact, isPresented: $confirming) {
                         Button(renewing ? "Renew Retainer" : "End Retainer") { submit() }

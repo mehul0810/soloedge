@@ -55,7 +55,7 @@ struct InvoiceInspectorHeader: View {
                 Spacer()
                 Button(split ? "Close Details" : "Back to Invoices",
                        systemImage: split ? "xmark" : "chevron.left", action: close)
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                    .labelStyle(.iconOnly).buttonStyle(.studioIcon).foregroundStyle(.secondary)
                     .keyboardShortcut("[").help(split ? "Close details (⌘[)" : "Back to invoices (⌘[)")
             }
             HStack {
@@ -145,12 +145,8 @@ struct InvoiceSummary: View {
             Button(action: export) {
                 Label(!invoice.isDraft && invoice.number != nil ? "Export Final PDF…" : "Export PDF Preview…",
                       systemImage: "doc.richtext")
-                    .foregroundStyle(Color.accentColor).fontWeight(.medium)
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(Color.accentColor.opacity(0.025), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor.opacity(0.4)))
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain).padding(.top, 6)
+                    .frame(maxWidth: .infinity)
+            }.buttonStyle(.studioSecondary).padding(.top, 6)
         }.font(.system(size: 15)).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
     }
 }

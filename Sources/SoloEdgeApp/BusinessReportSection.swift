@@ -58,7 +58,7 @@ struct BusinessReportSection: View {
                             }.labelsHidden().frame(width: 82).controlSize(.large)
                         }
                     }
-                    Button("Preview Summary", action: prepareSummary).buttonStyle(StudioPrimary())
+                    Button("Preview Summary", action: prepareSummary).buttonStyle(.studioPrimary)
                         .help("Preview shareable summary for all currencies")
                 }
             }.padding(.horizontal, -22)
@@ -129,10 +129,10 @@ struct BusinessReportSection: View {
                         Text("January to December").tag(1)
                     }.labelsHidden().fixedSize()
                 }
-                Button("Previous period", systemImage: "chevron.left") { move(-1) }.labelStyle(.iconOnly)
+                Button("Previous period", systemImage: "chevron.left") { move(-1) }.buttonStyle(.studioIcon).labelStyle(.iconOnly)
                 DatePicker("Date in period", selection: $anchorDate, displayedComponents: .date).labelsHidden()
-                Button("Next period", systemImage: "chevron.right") { move(1) }.labelStyle(.iconOnly)
-                Button("Today") { anchorDate = .now }
+                Button("Next period", systemImage: "chevron.right") { move(1) }.buttonStyle(.studioIcon).labelStyle(.iconOnly)
+                Button("Today") { anchorDate = .now }.buttonStyle(.studioSecondary)
             }.fixedSize()
         }
     }

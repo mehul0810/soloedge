@@ -28,7 +28,7 @@ struct ProfileHome: View {
                     .font(.system(size: 15)).foregroundStyle(.secondary)
             }
             if library == nil {
-                if error == nil { ProgressView() } else { Button("Try Again", action: reload) }
+                if error == nil { ProgressView() } else { Button("Try Again", action: reload).buttonStyle(.studioSecondary) }
             } else if creating {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Profile name").font(.headline)
@@ -41,12 +41,12 @@ struct ProfileHome: View {
                 }
                 HStack {
                     if !profiles.isEmpty {
-                        Button("Cancel") { creating = false; error = nil; name = "" }
+                        Button("Cancel") { creating = false; error = nil; name = "" }.buttonStyle(.studioSecondary)
                             .keyboardShortcut(.cancelAction)
                     }
                     Spacer()
                     Button("Create Profile") { create() }
-                        .keyboardShortcut(.defaultAction).buttonStyle(StudioPrimary())
+                        .keyboardShortcut(.defaultAction).buttonStyle(.studioPrimary)
                         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.controlSize(.large)
             } else {
@@ -62,7 +62,7 @@ struct ProfileHome: View {
                                 }
                                 .padding(.horizontal, 14).frame(height: 46).contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain).help("Open " + profile.title)
+                            .buttonStyle(.studioRow).help("Open " + profile.title)
                             .accessibilityLabel("Open " + profile.title)
                             if profile != profiles.last { Divider().padding(.horizontal, 14) }
                         }
@@ -72,10 +72,10 @@ struct ProfileHome: View {
                 .background(.background, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.1)))
                 Button("New Profile…") { name = ""; error = nil; creating = true }
-                    .buttonStyle(StudioPrimary())
+                    .buttonStyle(.studioPrimary)
             }
             if root != nil, library != nil {
-                Button("Restore Encrypted Backup…") { restoring = true }.buttonStyle(.link)
+                Button("Restore Encrypted Backup…") { restoring = true }.buttonStyle(.studioLink)
             }
             if let error {
                 Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

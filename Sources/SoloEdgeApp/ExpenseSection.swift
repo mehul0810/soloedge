@@ -105,7 +105,7 @@ struct ExpenseSection: View {
         VStack(spacing: 0) {
             StudioHeader(title: "Expenses", subtitle: subtitle) {
                 if matching == nil { periodPicker }
-                Button("Add expense", action: addExpense).buttonStyle(StudioPrimary())
+                Button("Add expense", action: addExpense).buttonStyle(.studioPrimary)
             }
             GeometryReader { proxy in
                 let split = proxy.size.width >= 830
@@ -122,7 +122,7 @@ struct ExpenseSection: View {
                                     Text(snapshot.expenses.isEmpty ? "Add an expense to track your spending here." : "Try another date or clear your filters.")
                                 } actions: {
                                     if !snapshot.expenses.isEmpty && matching == nil {
-                                        Button("Clear filters", action: reset)
+                                        Button("Clear filters", action: reset).buttonStyle(.studioLink)
                                     }
                                 }
                             } else {
@@ -186,10 +186,10 @@ struct ExpenseSection: View {
                 if let interval {
                     Button("Previous period", systemImage: "chevron.left") {
                         anchor = interval.start.addingTimeInterval(-1)
-                    }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Previous period")
+                    }.labelStyle(.iconOnly).buttonStyle(.studioIcon).help("Previous period")
                 }
                 Button(subtitle) { datePopover = true }
-                    .buttonStyle(.plain).font(.headline)
+                    .buttonStyle(.studioLink)
                     .popover(isPresented: $datePopover) {
                         DatePicker("Date in period", selection: $anchor, displayedComponents: .date)
                             .datePickerStyle(.graphical).padding()
@@ -200,7 +200,7 @@ struct ExpenseSection: View {
                     }
                 if let interval {
                     Button("Next period", systemImage: "chevron.right") { anchor = interval.end }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Next period")
+                        .labelStyle(.iconOnly).buttonStyle(.studioIcon).help("Next period")
                 }
                 if codes.count > 1 {
                     Picker("Currency", selection: Binding(get: { code }, set: { currency = $0 })) {
@@ -209,13 +209,13 @@ struct ExpenseSection: View {
                 } else if !code.isEmpty { Text("· " + code).font(.headline) }
                 Spacer(minLength: 0)
                 Button("Renewals") { schedules = true }
-                    .buttonStyle(.link)
+                    .buttonStyle(.studioLink)
                     .popover(isPresented: $schedules) {
                         Form { recurring }.studioForm().frame(width: 550, height: 445).studioSurface()
                     }
                 if !items.isEmpty {
                     Button("By category") { breakdown = true }
-                        .buttonStyle(.link)
+                        .buttonStyle(.studioLink)
                         .popover(isPresented: $breakdown) {
                             Form { spending(items) }.studioForm().frame(width: 390, height: 320).studioSurface()
                         }
@@ -230,7 +230,7 @@ struct ExpenseSection: View {
                     Text("Uncategorized").tag("Uncategorized")
                     ForEach(ExpenseCategory.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
                 }.labelsHidden().fixedSize()
-                if !category.isEmpty || !search.isEmpty { Button("Clear", action: reset).buttonStyle(.link) }
+                if !category.isEmpty || !search.isEmpty { Button("Clear", action: reset).buttonStyle(.studioLink) }
             }
         }.padding(.horizontal, 8).padding(.trailing, 10).padding(.vertical, 6)
     }
@@ -254,7 +254,7 @@ struct ExpenseSection: View {
                 first.cadence = .monthly
                 schedules = false
                 entry = first
-            }
+            }.buttonStyle(.studioSecondary)
         }
         Section("Next renewals · all dates and currencies") {
             Picker("Show", selection: $softwareOnly) {
@@ -271,8 +271,8 @@ struct ExpenseSection: View {
                         Text(renewalLabel(date))
                     }
                     Spacer()
-                    Button("Review next…") { schedules = false; entry = ExpenseEntry(previous: item, due: date) }
-                    Button("Manage…") { schedules = false; correct(.expense(item)) }
+                    Button("Review next…") { schedules = false; entry = ExpenseEntry(previous: item, due: date) }.buttonStyle(.studioSecondary)
+                    Button("Manage…") { schedules = false; correct(.expense(item)) }.buttonStyle(.studioSecondary)
                 }
             }
             if !stopped.isEmpty {
@@ -281,7 +281,7 @@ struct ExpenseSection: View {
                     HStack {
                         Text(item.memo ?? item.categoryName)
                         Spacer()
-                        Button("Manage…") { schedules = false; correct(.expense(item)) }
+                        Button("Manage…") { schedules = false; correct(.expense(item)) }.buttonStyle(.studioSecondary)
                     }
                 }
             }
@@ -359,7 +359,7 @@ struct ExpenseEditor: View {
                     CategoryPicker(category: $entry.category)
                     if entry.category == nil, let suggested = ReceiptSuggestions.category(for: entry.memo) {
                         Button("Use suggested category · " + suggested.rawValue) { entry.category = suggested }
-                            .buttonStyle(.link)
+                            .buttonStyle(.studioLink)
                     }
                     DatePicker("Expense date", selection: $entry.date, displayedComponents: .date)
                     if let previous = entry.previous {
@@ -380,7 +380,7 @@ struct ExpenseEditor: View {
                 Section("Attachment") {
                     ExpenseReceiptControl(file: $entry.receipt)
                     if let receipt = entry.receipt {
-                        Button("Read receipt on this Mac…") { scanning = receipt }
+                        Button("Read receipt on this Mac…") { scanning = receipt }.buttonStyle(.studioSecondary)
                     }
                 }
                 if !entry.includedGST.isEmpty {
@@ -394,7 +394,7 @@ struct ExpenseEditor: View {
                 Button("Cancel") {
                     if !entry.amount.isEmpty || !entry.includedGST.isEmpty || !entry.memo.isEmpty || entry.receipt != nil { discarding = true }
                     else { dismiss() }
-                }.keyboardShortcut(.cancelAction)
+                }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                     .confirmationDialog("Discard this entry?", isPresented: $discarding) {
                         Button("Discard Entry", role: .destructive) { dismiss() }
                     }
@@ -414,7 +414,7 @@ struct ExpenseEditor: View {
                          ? "This attachment already exists in the ledger or its correction history."
                          : "An expense with this amount and currency already exists on this date.")
                 }
-                .buttonStyle(StudioPrimary())
+                .buttonStyle(.studioPrimary)
                 .keyboardShortcut(.defaultAction).disabled(entry.amount.isEmpty || entry.currency.isEmpty)
             }.studioFooter()
         }

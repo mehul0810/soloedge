@@ -209,7 +209,7 @@ struct CorrectionEditor: View {
                 Spacer()
                 Button("Cancel") {
                     if fields != Fields(original, snapshot: snapshot) { discarding = true } else { dismiss() }
-                }
+                }.buttonStyle(.studioSecondary)
                 .keyboardShortcut(.cancelAction)
                 .confirmationDialog("Discard correction changes?", isPresented: $discarding) {
                     Button("Discard Changes", role: .destructive) { dismiss() }
@@ -221,7 +221,7 @@ struct CorrectionEditor: View {
                         confirming = true
                     } catch { failure = message(error) }
                 }
-                .buttonStyle(StudioPrimary())
+                .buttonStyle(.studioPrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(fields.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .confirmationDialog("\(action)?", isPresented: $confirming) {

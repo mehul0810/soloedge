@@ -50,7 +50,7 @@ struct VaultRestore: View {
                                 let panel = NSOpenPanel()
                                 panel.allowsMultipleSelection = false
                                 if panel.runModal() == .OK { file = panel.url; message = nil }
-                            }
+                            }.buttonStyle(.studioSecondary)
                             Text(file?.lastPathComponent ?? "No file chosen").lineLimit(1).truncationMode(.middle)
                         }
                         Text("Recovery key").font(.headline)
@@ -68,15 +68,15 @@ struct VaultRestore: View {
                 if busy { ProgressView().controlSize(.small) }
                 Spacer()
                 if completed {
-                    Button("Done") { dismiss() }.buttonStyle(StudioPrimary()).keyboardShortcut(.cancelAction)
+                    Button("Done") { dismiss() }.buttonStyle(.studioPrimary).keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                     if preview == nil {
                         Button("Verify Backup") { verify() }
-                            .buttonStyle(StudioPrimary()).keyboardShortcut(.defaultAction).disabled(file == nil || key.isEmpty)
+                            .buttonStyle(.studioPrimary).keyboardShortcut(.defaultAction).disabled(file == nil || key.isEmpty)
                     } else {
                         Button("Restore as New Profiles") { restore() }
-                            .buttonStyle(StudioPrimary()).keyboardShortcut(.defaultAction).disabled(selected.isEmpty)
+                            .buttonStyle(.studioPrimary).keyboardShortcut(.defaultAction).disabled(selected.isEmpty)
                     }
                 }
             }

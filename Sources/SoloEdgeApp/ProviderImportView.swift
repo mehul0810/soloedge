@@ -75,13 +75,13 @@ struct ProviderImportView: View {
                 if let notice { Text(notice).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
                 Divider()
                 HStack {
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                     if loading != nil { ProgressView().controlSize(.small) }
                     Spacer()
                     if let (batch, _) = results {
-                        Button("Back") { resetPreview() }
+                        Button("Back") { resetPreview() }.buttonStyle(.studioSecondary)
                         Button(selected.count == 1 ? "Review 1 Payment" : "Review \(selected.count) Payments") { prepare(batch) }
-                            .buttonStyle(StudioPrimary()).disabled(selected.isEmpty || !verified)
+                            .buttonStyle(.studioPrimary).disabled(selected.isEmpty || !verified)
                     }
                 }
             }.padding(.horizontal, 22).padding(.bottom, 16)
@@ -155,7 +155,7 @@ struct ProviderImportView: View {
                         Button("Save Preferred Label") {
                             do { try connection.saveLabel(); notice = "Saved this label for \(provider.rawValue) in this profile." }
                             catch { notice = "Couldn’t save the label. Check profile folder permissions." }
-                        }.disabled(!valid)
+                        }.buttonStyle(.studioSecondary).disabled(!valid)
                     Picker("Source", selection: $live) {
                         Text("Local file").tag(false)
                         Text("Read from API").tag(true)
@@ -174,12 +174,12 @@ struct ProviderImportView: View {
                     if provider.isCommerce {
                         Text("Use only live sales. Don’t record the same sale through both your storefront and its payment gateway.")
                     }
-                    Button("Choose Statement CSV…") { json = false; chooseCSV = true }.buttonStyle(StudioPrimary()).disabled(!valid)
+                    Button("Choose Statement CSV…") { json = false; chooseCSV = true }.buttonStyle(.studioPrimary).disabled(!valid)
                 }
                 if provider.isCommerce {
                     Section("API response file") {
                         commerceRules
-                        Button("Choose JSON report…") { json = true; chooseCSV = true }.disabled(!valid)
+                        Button("Choose JSON report…") { json = true; chooseCSV = true }.buttonStyle(.studioPrimary).disabled(!valid)
                     }
                 }
             }
@@ -221,9 +221,9 @@ struct ProviderImportView: View {
                 Text("Credentials stay in this session. No Keychain or backup copy is made.").foregroundStyle(.secondary)
             } else {
                 HStack {
-                    Button("Load Login") { readLogin() }
-                    Button("Save to Keychain") { saveLogin() }.disabled(credential.isEmpty)
-                    Button("Remove Login…") { confirmForget = true }
+                    Button("Load Login") { readLogin() }.buttonStyle(.studioSecondary)
+                    Button("Save to Keychain") { saveLogin() }.buttonStyle(.studioSecondary).disabled(credential.isEmpty)
+                    Button("Remove Login…") { confirmForget = true }.buttonStyle(.studioDestructive)
                 }.disabled(!valid)
                 Text("Keychain storage is optional and excluded from SoloEdge backups. Keep the exact label to load or remove this login.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -234,7 +234,7 @@ struct ProviderImportView: View {
             DatePicker("Through", selection: $end, in: ...Date.now)
             Text("Up to 1,000 report rows including exclusions, 4 MiB total. Shorten the range if the report exceeds either limit.")
             Button("Fetch Payments…") { confirmFetch = true }
-                .buttonStyle(StudioPrimary())
+                .buttonStyle(.studioPrimary)
                 .disabled(!valid || credential.isEmpty || start >= end || end.timeIntervalSince(start) > 30 * 86400)
         }
     }
@@ -292,7 +292,7 @@ struct ProviderImportView: View {
                             Button("Choose Invoice…") { search = ""; choosingRow = Row(id: index) }
                         }
                     }
-                }.buttonStyle(.borderless).padding(8)
+                }.buttonStyle(.studioLink).padding(8)
                     .background(selected[index] == nil ? Color.clear : InvoiceStudio.cobalt.opacity(0.10),
                                 in: RoundedRectangle(cornerRadius: 8))
             }.listStyle(.plain).scrollContentBackground(.hidden)
@@ -324,7 +324,7 @@ struct ProviderImportView: View {
                                 Spacer()
                                 Text("Open · " + NSDecimalNumber(decimal: remaining[invoice.id, default: 0]).stringValue).monospacedDigit().fontWeight(.semibold)
                             }.padding(.vertical, 6).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.studioRow)
                     }
                     .listStyle(.plain).scrollContentBackground(.hidden)
                     .overlay {
@@ -334,7 +334,7 @@ struct ProviderImportView: View {
                         }
                     }
                     Divider()
-                    Button("Cancel") { choosingRow = nil }.keyboardShortcut(.cancelAction)
+                    Button("Cancel") { choosingRow = nil }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                 }.padding(.horizontal, 22).padding(.bottom, 16)
             }.frame(width: 520, height: 420).studioSurface()
         }

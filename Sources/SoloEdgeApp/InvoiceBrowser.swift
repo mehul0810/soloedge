@@ -117,7 +117,7 @@ struct InvoiceBrowser<Detail: View>: View {
                         } label: { Label("Invoice tools", systemImage: "ellipsis.circle") }
                         .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
                         .help("Recurring invoices and payment follow-ups")
-                        Button("New invoice", action: create).buttonStyle(StudioPrimary())
+                        Button("New invoice", action: create).buttonStyle(.studioPrimary)
                     }
                 }
                 HStack(spacing: 0) {
@@ -195,12 +195,12 @@ struct InvoiceBrowser<Detail: View>: View {
                     filter.anchor = interval.start.addingTimeInterval(-1)
                     selected.removeAll()
                     close()
-                }.labelStyle(.iconOnly)
+                }.buttonStyle(.studioIcon).labelStyle(.iconOnly)
                 Button("Next period", systemImage: "chevron.right") {
                     filter.anchor = interval.end
                     selected.removeAll()
                     close()
-                }.labelStyle(.iconOnly)
+                }.buttonStyle(.studioIcon).labelStyle(.iconOnly)
             }
             Picker("Invoice period", selection: Binding(get: { filter.period }, set: { period in
                 filter.period = period
@@ -244,7 +244,7 @@ struct InvoiceBrowser<Detail: View>: View {
                         }
                     if !filter.query.isEmpty {
                         Button("Clear search", systemImage: "xmark.circle.fill") { filter.query = "" }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .labelStyle(.iconOnly).buttonStyle(.studioIcon)
                     }
                 }
                 .padding(.horizontal, 11).frame(minWidth: 105, maxWidth: .infinity, minHeight: 34)
@@ -289,13 +289,13 @@ struct InvoiceBrowser<Detail: View>: View {
                 HStack {
                     Text("\(cutoff.currency) overdue through \(cutoff.end.addingTimeInterval(-1).accountingDate(calendar))")
                     Spacer()
-                    Button("Show All") { filter = InvoiceFilter() }
+                    Button("Show All") { filter = InvoiceFilter() }.buttonStyle(.studioLink)
                 }
             } else if let project = snapshot.projects.first(where: { $0.id == filter.project }) {
                 HStack {
                     Text(project.name).lineLimit(1)
                     Spacer()
-                    Button("All Projects") { filter.project = nil }
+                    Button("All Projects") { filter.project = nil }.buttonStyle(.studioLink)
                 }
             }
         }.padding(16)
@@ -313,9 +313,9 @@ struct InvoiceBrowser<Detail: View>: View {
                 } actions: {
                     if snapshot.invoices.isEmpty {
                         Button(snapshot.projects.isEmpty ? "Set Up Client and Project" : "New Invoice…", action: create)
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.studioPrimary)
                     } else {
-                        Button("Clear Filters") { lastStatus = .all; filter = InvoiceFilter(); choose([], in: items) }
+                        Button("Clear Filters") { lastStatus = .all; filter = InvoiceFilter(); choose([], in: items) }.buttonStyle(.studioLink)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -371,7 +371,7 @@ struct InvoiceBrowser<Detail: View>: View {
                 if let current, !current.linked { Text("This older invoice has no linked project.").foregroundStyle(.secondary) }
                 if active.count > 1 {
                     Text("\(active.count) selected · \(active.count { $0.status == .overdue }) overdue")
-                    Button("Clear Selection") { choose([], in: items) }
+                    Button("Clear Selection") { choose([], in: items) }.buttonStyle(.studioLink)
                 } else if focused == nil && !items.isEmpty {
                     Text("Select an invoice to view details").foregroundStyle(.secondary)
                 }

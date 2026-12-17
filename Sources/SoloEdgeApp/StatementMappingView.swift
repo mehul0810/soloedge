@@ -61,7 +61,7 @@ struct StatementMappingView: View {
             }.studioForm()
             if let issue { Text(issue).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                Button("Back", action: back)
+                Button("Back", action: back).buttonStyle(.studioSecondary)
                 Spacer()
                 Button("Match payments") {
                     do {
@@ -72,7 +72,7 @@ struct StatementMappingView: View {
                         }
                         try review(batch)
                     } catch { issue = (error as? LocalizedError)?.errorDescription ?? "Check the selected columns, amounts and dates." }
-                }.buttonStyle(StudioPrimary())
+                }.buttonStyle(.studioPrimary)
             }
         }
     }

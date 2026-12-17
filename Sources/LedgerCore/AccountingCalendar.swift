@@ -18,6 +18,13 @@ public enum AccountingCalendar {
         defaults.set(zone.identifier, forKey: key)
     }
 
+    /// Foundation can resolve Asia/Kolkata while listing only Asia/Calcutta.
+    /// Preserve the exact active identifier so viewing Settings never changes it.
+    package static func timeZoneChoices(including zone: TimeZone) -> [String] {
+        let known = TimeZone.knownTimeZoneIdentifiers
+        return known.contains(zone.identifier) ? known : [zone.identifier] + known
+    }
+
     /// A midnight transition can move day one to 01:00. Never carry that hour into another month.
     public static func monthStart(_ offset: Int, from date: Date, in calendar: Calendar) throws -> Date {
         guard let shifted = calendar.date(byAdding: .month, value: offset, to: date),

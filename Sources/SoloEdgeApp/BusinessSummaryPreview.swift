@@ -23,15 +23,15 @@ struct BusinessSummaryPreview: View {
             .background(InvoiceStudio.paper)
             if let notice { Text(notice).padding(.horizontal, 20).padding(.vertical, 6) }
             HStack {
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Close") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Copy JSON") {
                     let clipboard = NSPasteboard.general
                     clipboard.clearContents()
                     let stored = clipboard.setString(summary.text, forType: .string)
                     notice = stored ? "Summary copied." : "The summary could not be copied."
-                }
-                Button("Save JSON…") { saving = true }.buttonStyle(StudioPrimary())
+                }.buttonStyle(.studioSecondary)
+                Button("Save JSON…") { saving = true }.buttonStyle(.studioPrimary)
             }.studioFooter()
         }
         .studioSurface()

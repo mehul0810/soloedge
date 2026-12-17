@@ -44,7 +44,7 @@ struct DirectoryWorkspace: View {
                     .onChange(of: company) { query = "" }
                 }
                 Button(isClient ? "New client" : "New project") { naming = true }
-                    .buttonStyle(StudioPrimary()).disabled(!isClient && company == nil)
+                    .buttonStyle(.studioPrimary).disabled(!isClient && company == nil)
             }
             HSplitView {
                 VStack(spacing: 0) {
@@ -77,7 +77,7 @@ struct DirectoryWorkspace: View {
                         TextField(isClient ? "New client name" : "New project name", text: $name)
                             .focused($naming).onSubmit(submit)
                             .textFieldStyle(.roundedBorder)
-                        Button("Add", action: submit).disabled(!canAdd)
+                        Button("Add", action: submit).buttonStyle(.studioPrimary).disabled(!canAdd)
                             .accessibilityLabel(isClient ? "Add client" : "Add project")
                     }.controlSize(.large).studioFooter().disabled(!isClient && company == nil)
                 }.frame(minWidth: 215, idealWidth: 340, maxWidth: 480)
@@ -88,10 +88,10 @@ struct DirectoryWorkspace: View {
                         VStack(spacing: 12) {
                             if !isClient && snapshot.companies.isEmpty {
                                 Text("Add a client before creating a project.").foregroundStyle(.secondary)
-                                Button("Add a Client", action: showProjects).buttonStyle(StudioPrimary())
+                                Button("Add a Client", action: showProjects).buttonStyle(.studioPrimary)
                             } else {
                                 Text(isClient ? "Select a client" : "Select a project").font(.title2.bold())
-                                if !query.isEmpty { Button("Clear Search") { query = "" } }
+                                if !query.isEmpty { Button("Clear Search") { query = "" }.buttonStyle(.studioLink) }
                                 else if !isClient && company == nil { Text("Choose a client above.").foregroundStyle(.secondary) }
                             }
                         }
@@ -131,7 +131,7 @@ struct DirectoryWorkspace: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.caption)
                             }.contentShape(Rectangle())
-                        }.buttonStyle(.link).help("View invoices for " + item.name)
+                        }.buttonStyle(.studioLink).help("View invoices for " + item.name)
                     }
                 }
                 Divider()
@@ -146,7 +146,7 @@ struct DirectoryWorkspace: View {
                             Text(invoice.total.currency + " " + invoice.total.amount.displayAmount)
                                 .fontWeight(.semibold).monospacedDigit()
                         }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.studioRow)
                     Divider()
                 }
             }.font(.system(size: 14)).padding(22).frame(maxWidth: .infinity, alignment: .leading)
@@ -155,11 +155,11 @@ struct DirectoryWorkspace: View {
 
     @ViewBuilder private var actions: some View {
         if isClient {
-            Button("View Projects", action: showProjects)
+            Button("View Projects", action: showProjects).buttonStyle(.studioSecondary)
         } else {
-            Button("View Invoices", action: showInvoices)
-            Button("Retainers", action: showRetainers)
+            Button("View Invoices", action: showInvoices).buttonStyle(.studioSecondary)
+            Button("Retainers", action: showRetainers).buttonStyle(.studioSecondary)
         }
-        Button("New Invoice…", action: create).buttonStyle(.link)
+        Button("New Invoice…", action: create).buttonStyle(.studioPrimary)
     }
 }

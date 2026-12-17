@@ -25,7 +25,7 @@ struct BusinessSettings: View {
                     HStack {
                         if let data = draft.logo, let picture = NSImage(data: data) {
                             Image(nsImage: picture).resizable().scaledToFit().frame(width: 64, height: 40).accessibilityLabel("Invoice logo")
-                            Button("Remove Logo") { draft.logo = nil }
+                            Button("Remove Logo") { draft.logo = nil }.buttonStyle(.studioDestructive)
                         }
                         Button("Choose Logo…") {
                             let panel = NSOpenPanel()
@@ -38,7 +38,7 @@ struct BusinessSettings: View {
                                     feedback = nil
                                 } catch { feedback = BusinessProfileError.logo.localizedDescription }
                             }
-                        }
+                        }.buttonStyle(.studioSecondary)
                     }
                     TextField("Legal business name", text: $draft.name)
                     TextField("Registered address", text: $draft.address, axis: .vertical).lineLimit(2...5)
@@ -66,14 +66,14 @@ struct BusinessSettings: View {
                     Text("Stored locally in this profile and included in encrypted backups.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Revert") { draft = saved; feedback = nil }.disabled(draft == saved)
+                    Button("Revert") { draft = saved; feedback = nil }.buttonStyle(.studioSecondary).disabled(draft == saved)
                     Button("Save Changes") {
                         do {
                             saved = try draft.save(in: directory, replacing: saved)
                             draft = saved
                             feedback = "Business settings saved."
                         } catch { feedback = error.localizedDescription }
-                    }.buttonStyle(StudioPrimary()).keyboardShortcut(.defaultAction).disabled(draft == saved || unavailable)
+                    }.buttonStyle(.studioPrimary).keyboardShortcut(.defaultAction).disabled(draft == saved || unavailable)
                 }
             }
             .studioFooter()

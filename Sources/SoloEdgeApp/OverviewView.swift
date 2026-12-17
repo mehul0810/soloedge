@@ -42,7 +42,7 @@ struct OverviewView: View {
                         Text("Quarter").tag(ReportPeriod.quarter)
                         Text("Year").tag(ReportPeriod.year)
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 216).controlSize(.large)
-                    Button("New invoice", action: createInvoice).buttonStyle(StudioPrimary())
+                    Button("New invoice", action: createInvoice).buttonStyle(.studioPrimary)
                 }
                 if let loaded, loaded.query == request {
                     switch loaded.result {
@@ -53,7 +53,7 @@ struct OverviewView: View {
                         rangeMenu(subtitle: request.periodTitle(anchor))
                         ContentUnavailableView("Could not calculate the overview", systemImage: "exclamationmark.triangle",
                                                description: Text("Check the selected period and amounts in Reports."))
-                        Button("Open Reports") { navigate(.reports) }
+                        Button("Open Reports") { navigate(.reports) }.buttonStyle(.studioLink)
                     }
                 } else {
                     ProgressView("Calculating overview…").frame(maxWidth: .infinity).padding()
@@ -91,11 +91,11 @@ struct OverviewView: View {
             HStack(spacing: 12) {
                 Button(ready ? "Open Invoices" : needsClient ? "Add a Client" : "Add a Project") {
                     navigate(ready ? .invoices : needsClient ? .clients : .projects)
-                }.buttonStyle(StudioPrimary())
-                Button("Record Expense") { navigate(.expenses) }
+                }.buttonStyle(.studioPrimary)
+                Button("Record Expense") { navigate(.expenses) }.buttonStyle(.studioSecondary)
             }
             Divider()
-            Button("Open Import & Backup") { navigate(.transfers) }.buttonStyle(.link)
+            Button("Open Import & Backup") { navigate(.transfers) }.buttonStyle(.studioLink)
         }
         .padding(24).frame(maxWidth: .infinity, alignment: .leading)
         .background(InvoiceStudio.paper, in: RoundedRectangle(cornerRadius: 12))
@@ -142,7 +142,7 @@ struct OverviewView: View {
             Divider()
             activityList(data, currency)
             if data.entries.isEmpty, let last = data.latest {
-                Button("View \(query.periodTitle(last))") { anchor = last }.buttonStyle(.link)
+                Button("View \(query.periodTitle(last))") { anchor = last }.buttonStyle(.studioLink)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 18)
@@ -190,7 +190,7 @@ struct OverviewView: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(OverviewButtonStyle())
+        .buttonStyle(.studioRow)
         .help(page == .reports ? "Bank deposits less expenses · Open Reports" : "Open " + page.rawValue)
     }
 
@@ -229,7 +229,7 @@ struct OverviewView: View {
             } else {
                 VStack(spacing: 8) {
                     Text("No bank deposits or expenses in this period.").foregroundStyle(.secondary)
-                    Button("View Payments") { navigate(.payments) }.buttonStyle(.link)
+                    Button("View Payments") { navigate(.payments) }.buttonStyle(.studioLink)
                 }.frame(maxWidth: .infinity).frame(height: 180)
             }
         }
@@ -249,18 +249,18 @@ struct OverviewView: View {
                     Text(due == 0 ? "No overdue invoices" : "\(due) \(due == 1 ? "invoice" : "invoices") overdue")
                         .font(.system(size: 16, weight: .semibold))
                 }
-                Button("Review invoices") { showOverdue(data.cutoff, span.end, currency) }.buttonStyle(.link)
+                Button("Review invoices") { showOverdue(data.cutoff, span.end, currency) }.buttonStyle(.studioLink)
             }
             Divider()
             balance("Billed", totals?.invoiced ?? 0) { navigate(.invoices) }
             balance("Outstanding", totals?.outstanding ?? 0) { navigate(.invoices) }
             balance("Pending payouts", summary.report.pendingPayouts[currency, default: 0]) { navigate(.payouts) }
             if snapshot.retainers.isEmpty {
-                Button("Set up retainers") { navigate(.retainers) }.buttonStyle(.link)
+                Button("Set up retainers") { navigate(.retainers) }.buttonStyle(.studioLink)
             } else {
                 balance("Monthly recurring", summary.report.closingMRR[currency, default: 0]) { navigate(.retainers) }
             }
-            Button("Open Reports") { navigate(.reports) }.buttonStyle(.link)
+            Button("Open Reports") { navigate(.reports) }.buttonStyle(.studioLink)
         }
     }
 
@@ -271,7 +271,7 @@ struct OverviewView: View {
                 Spacer(minLength: 4)
                 Text(amount.displayAmount).fontWeight(.semibold).monospacedDigit().multilineTextAlignment(.trailing)
             }.contentShape(Rectangle())
-        }.buttonStyle(OverviewButtonStyle())
+        }.buttonStyle(.studioRow)
     }
 
     private func activityList(_ data: OverviewData, _ currency: String) -> some View {
@@ -281,7 +281,7 @@ struct OverviewView: View {
                 heading(showAll ? "Activity" : "Recent activity")
                 Spacer()
                 if rows.count > 5 {
-                    Button(showAll ? "Show less" : "View all (\(rows.count))") { showAll.toggle() }.buttonStyle(.link)
+                    Button(showAll ? "Show less" : "View all (\(rows.count))") { showAll.toggle() }.buttonStyle(.studioLink)
                 }
             }
             if rows.isEmpty {
@@ -309,7 +309,7 @@ struct OverviewView: View {
                                 Text(money(signed, currency)).fontWeight(.semibold).monospacedDigit()
                                     .frame(width: 115, alignment: .trailing)
                             }.padding(.vertical, 10).contentShape(Rectangle())
-                        }.buttonStyle(OverviewButtonStyle())
+                        }.buttonStyle(.studioRow)
                     }
                 }
             }
@@ -350,17 +350,6 @@ struct OverviewView: View {
                             kind: "Payout", state: "Deposited", money: payout.bankAmount,
                             result: .init(page: .payouts, title: payout.reference.externalID, transaction: payout.reference))
         }
-    }
-}
-
-private struct OverviewButtonStyle: ButtonStyle {
-    @State private var hovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(Color.accentColor.opacity(configuration.isPressed ? 0.14 : hovered ? 0.08 : 0),
-                        in: RoundedRectangle(cornerRadius: 5))
-            .onHover { hovered = $0 }
     }
 }
 
