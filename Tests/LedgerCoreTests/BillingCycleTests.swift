@@ -78,3 +78,58 @@ private func sample(_ run: (inout InvoiceWorkspace, LedgerFileStore, Invoice, Ca
         #expect(try model.snapshot.followUps(at: tomorrow.addingTimeInterval(172800), calendar: utc).isEmpty)
     }
 }
+
+@Test func directoryDetailsSurviveBillingBackupsAndEdits() throws {
+    try sample { model, store, first, calendar in
+        let blank = try model.addCompany(name: "Other", details: ClientDetails(phone: "  "))
+        let project = try model.addProject(name: "Other project", companyID: blank.id, details: ProjectDetails())
+        #expect(blank.details == nil && project.details == nil)
+        #expect(try LedgerFileStore.previewBackup(store.exportData()).version == 3)
+
+        let contact = ClientDetails(contactName: " Ada ", email: "a@example.com", phone: "123", billingAddress: "A\nB")
+        let work = ProjectDetails(scope: "Design", reference: " P1 ", notes: "Review")
+        try model.updateCompanyDetails(id: first.companyID, details: contact)
+        #expect(try LedgerFileStore.previewBackup(store.exportData()).version == 7)
+        try model.updateProjectDetails(id: first.projectID, details: work)
+
+        let proposal = try #require(model.snapshot.billingProposals(at: first.issued, calendar: calendar, business: .init(),
+                                                                   repeatFrom: first.id).first)
+        let copy = proposal.draft
+        let details = try #require(copy.details)
+        _ = try model.writeDraft(projectID: copy.projectID, total: copy.total, lines: copy.lines,
+                                 issued: copy.issued, due: copy.due, details: details, billingCycle: copy.billingCycle)
+        let saved = try store.exportData()
+        #expect(try LedgerFileStore.previewBackup(saved).version == 7)
+        let loaded = try InvoiceWorkspace(store: store).snapshot
+        #expect(loaded.companies.first?.details == contact)
+        #expect(loaded.projects.first?.details == work)
+        #expect(contact.contactName == "Ada" && work.reference == "P1")
+        #expect(loaded.projects.first?.companyID == first.companyID)
+        #expect(loaded.invoices.last?.billingCycle != nil)
+
+        var json = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        json["version"] = 6
+        let downgraded = try JSONSerialization.data(withJSONObject: json)
+        #expect(throws: BillingError.invalidCorrection) { try LedgerFileStore.previewBackup(downgraded) }
+        try model.updateCompanyDetails(id: first.companyID, details: nil)
+        #expect(try LedgerFileStore.previewBackup(store.exportData()).version == 7)
+        try model.updateProjectDetails(id: first.projectID, details: ProjectDetails(notes: " "))
+        #expect(try LedgerFileStore.previewBackup(store.exportData()).version == 6)
+    }
+}
+
+@Test func directoryOnlyLedgerRestoresWithoutBillingRecords() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = try LedgerFileStore(fileURL: folder.appendingPathComponent("directory.json"))
+    var workspace = try InvoiceWorkspace(store: store)
+    let client = try workspace.addCompany(name: "Studio", details: ClientDetails(phone: "+1 555 0100"))
+    let project = try workspace.addProject(name: "Site", companyID: client.id, details: ProjectDetails(scope: "Design"))
+    let saved = try InvoiceWorkspace(store: store).snapshot
+    #expect(saved.companies.first?.details?.phone == "+1 555 0100")
+    #expect(saved.projects.first?.details?.scope == "Design")
+    #expect(saved.projects.first?.id == project.id)
+    #expect(saved.invoices.isEmpty)
+    #expect(try LedgerFileStore.previewBackup(store.exportData()).version == 7)
+}

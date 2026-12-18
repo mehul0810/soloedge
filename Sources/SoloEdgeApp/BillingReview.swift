@@ -75,7 +75,7 @@ struct BillingReview: View {
                         }
                     }
                 }
-                if !snapshot.requiresFormat6 {
+                if snapshot.storageVersion < 6 {
                     Text("Saving a recurring draft uses format 6. Keep a backup for older builds.").foregroundStyle(.secondary)
                 }
             }.studioForm()

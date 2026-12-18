@@ -5,7 +5,7 @@ Run from the repository root with Xcode installed. The executable creates a priv
 ```sh
 out=$(mktemp -d)
 echo "$out"
-xcrun swiftc -module-cache-path "$out/cache" -target arm64-apple-macosx15.0 \
+xcrun swiftc -package-name SoloLedgerPrototype -module-cache-path "$out/cache" -target arm64-apple-macosx15.0 \
     -swift-version 6 -warnings-as-errors -O -whole-module-optimization \
     -DOVERVIEW_BENCHMARK Sources/LedgerCore/*.swift Sources/SoloEdgeApp/OverviewData.swift \
     Verification/PerformanceSmoke.swift Verification/PerformanceOverview.swift \

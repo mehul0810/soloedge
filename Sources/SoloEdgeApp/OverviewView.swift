@@ -10,7 +10,18 @@ struct OverviewView: View {
     @Binding var selection: String
     let openRecord: (RecordSearch.Result) -> Void
     let fiscalMonth: Int
-    let createInvoice: () -> Void
+    let actions: WorkspaceActions
+    let business: BusinessProfile
+    let createProjectInvoice: () -> Void
+    let drafts: () -> Void
+    let renewals: () -> Void
+    @State private var activityFilter: WorkspacePage?
+    private enum Breakdown: String, Identifiable {
+        case billed = "Billed", outstanding = "Outstanding"
+        var id: Self { self }
+    }
+    @State private var breakdown: Breakdown?
+    @State private var pending: DailyReview?
     let showOverdue: (Date, Date, String) -> Void
     @State private var showAll = false
     @State private var period = ReportPeriod.month
@@ -42,7 +53,16 @@ struct OverviewView: View {
                         Text("Quarter").tag(ReportPeriod.quarter)
                         Text("Year").tag(ReportPeriod.year)
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 216).controlSize(.large)
-                    Button("New invoice", action: createInvoice).buttonStyle(.studioPrimary)
+                    Menu {
+                        Button("Invoice", action: actions.newInvoice)
+                        Button("Invoice for a new project…", action: createProjectInvoice)
+                        Button("Expense", action: actions.newExpense)
+                        Divider()
+                        Button("Client", action: actions.newClient)
+                        Button("Project", action: actions.newProject)
+                        Button("Retainer…") { navigate(.retainers) }
+                    } label: { Text("New").fontWeight(.semibold).padding(.horizontal, 8) }
+                    .menuStyle(.button).buttonStyle(.studioPrimary)
                 }
                 if let loaded, loaded.query == request {
                     switch loaded.result {
@@ -75,6 +95,13 @@ struct OverviewView: View {
             guard !Task.isCancelled else { return }
             loaded = (request, result)
         }
+        .task(id: DailyReview.Key(revision: snapshot.revision, day: request.today, calendar: calendar, business: business)) {
+            let work = Task.detached(priority: .utility) { [snapshot, calendar, business] in
+                DailyReview(snapshot, calendar: calendar, business: business)
+            }
+            let review = await work.value
+            if !Task.isCancelled { pending = review }
+        }
         .onChange(of: anchor) { showAll = false }
         .onChange(of: period) { showAll = false }
         .onChange(of: selection) { showAll = false }
@@ -89,10 +116,10 @@ struct OverviewView: View {
                        : "Add a client and project to start invoicing. You can record business expenses at any time.")
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
-                Button(ready ? "Open Invoices" : needsClient ? "Add a Client" : "Add a Project") {
-                    navigate(ready ? .invoices : needsClient ? .clients : .projects)
+                Button(ready ? "New invoice" : needsClient ? "Set up first invoice" : "Add a project and invoice") {
+                    actions.newInvoice()
                 }.buttonStyle(.studioPrimary)
-                Button("Record Expense") { navigate(.expenses) }.buttonStyle(.studioSecondary)
+                Button("Record Expense", action: actions.newExpense).buttonStyle(.studioSecondary)
             }
             Divider()
             Button("Open Import & Backup") { navigate(.transfers) }.buttonStyle(.studioLink)
@@ -126,6 +153,7 @@ struct OverviewView: View {
     private func dashboard(_ summary: Summary, _ currency: String, _ codes: [String], _ data: OverviewData) -> some View {
         return VStack(alignment: .leading, spacing: 22) {
             metrics(summary, currency)
+            if activityFilter != nil { activityList(data, currency) }
             Divider()
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 20) {
@@ -140,10 +168,52 @@ struct OverviewView: View {
                 }
             }
             Divider()
-            activityList(data, currency)
+            if activityFilter == nil { activityList(data, currency) }
+            if !data.leaders.isEmpty {
+                Divider()
+                heading("Top clients by collections · " + currency)
+                ForEach(data.leaders) { client in
+                    Button {
+                        openRecord(.init(page: .clients, title: client.name, company: client.id))
+                    } label: {
+                        HStack {
+                            Text(client.name)
+                            Spacer()
+                            Text(money(client.amount, currency)).monospacedDigit().fontWeight(.semibold)
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }.padding(.vertical, 4)
+                    }.buttonStyle(.studioRow)
+                }
+            }
             if data.entries.isEmpty, let last = data.latest {
                 Button("View \(query.periodTitle(last))") { anchor = last }.buttonStyle(.studioLink)
             }
+        }
+        .sheet(item: $breakdown) { kind in
+            let rows = data.balanceRows(currency: currency, outstanding: kind == .outstanding)
+            VStack(spacing: 0) {
+                StudioSheetHeader(title: kind.rawValue + " · " + currency,
+                                  subtitle: kind == .outstanding ? "At " + data.span.end.addingTimeInterval(-1).accountingDate(calendar) : query.periodTitle(anchor))
+                List(rows, id: \.0.id) { invoice, amount in
+                    let linked = snapshot.projects.contains { $0.id == invoice.projectID }
+                    Button {
+                        breakdown = nil
+                        openRecord(.init(page: .invoices, title: invoice.number ?? "Invoice",
+                                         company: invoice.companyID, project: invoice.projectID, invoice: invoice.id))
+                    } label: {
+                        HStack {
+                            Text(invoice.number ?? String(invoice.id.uuidString.prefix(8)))
+                            Text(data.client(invoice.id)).foregroundStyle(.secondary)
+                            Spacer()
+                            Text(money(amount, currency)).monospacedDigit()
+                        }.padding(.vertical, 6)
+                    }.buttonStyle(.studioRow).disabled(!linked)
+                }.overlay { if rows.isEmpty { Text("No matching balances").foregroundStyle(.secondary) } }
+                HStack {
+                    Spacer()
+                    Button("Done") { breakdown = nil }.buttonStyle(.studioPrimary).keyboardShortcut(.cancelAction)
+                }.studioFooter()
+            }.frame(width: 560, height: 450)
         }
         .padding(.horizontal, 16).padding(.vertical, 18)
         .background(InvoiceStudio.paper, in: RoundedRectangle(cornerRadius: 12))
@@ -154,7 +224,7 @@ struct OverviewView: View {
         let prior = summary.previous?.cashActivity[currency]
         return HStack(alignment: .top, spacing: 20) {
             metric("Collected", summary.report.invoiceTotals[currency]?.received,
-                   summary.previous?.invoiceTotals[currency]?.received, summary, currency, .payments)
+                   summary.previous?.invoiceTotals[currency]?.received, summary, currency, .invoices)
             Divider()
             metric("Expenses", current?.expenses, prior?.expenses, summary, currency, .expenses)
             Divider()
@@ -166,7 +236,7 @@ struct OverviewView: View {
                         _ currency: String, _ page: WorkspacePage) -> some View {
         let amount = value ?? 0
         let before = previous ?? 0
-        return Button { navigate(page) } label: {
+        return Button { activityFilter = page; showAll = false } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(name).font(.system(size: 15, weight: .medium))
                 Text(money(amount, currency)).font(.system(size: 36, weight: .bold)).monospacedDigit()
@@ -176,7 +246,7 @@ struct OverviewView: View {
                         if before > 0 {
                             let change = (amount - before) / before
                             Text(change.formatted(.percent.precision(.fractionLength(0...1)).sign(strategy: .always())))
-                                .foregroundStyle(page == .payments && change > 0 ? Color(red: 0, green: 0.48, blue: 0.37) : .secondary)
+                                .foregroundStyle(page == .invoices && change > 0 ? Color(red: 0, green: 0.48, blue: 0.37) : .secondary)
                                 .fontWeight(.semibold)
                         } else {
                             Text(money(before, currency)).fontWeight(.medium)
@@ -191,7 +261,7 @@ struct OverviewView: View {
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.studioRow)
-        .help(page == .reports ? "Bank deposits less expenses · Open Reports" : "Open " + page.rawValue)
+        .help("Show records for " + name)
     }
 
     private func money(_ amount: Decimal, _ currency: String) -> String {
@@ -229,7 +299,7 @@ struct OverviewView: View {
             } else {
                 VStack(spacing: 8) {
                     Text("No bank deposits or expenses in this period.").foregroundStyle(.secondary)
-                    Button("View Payments") { navigate(.payments) }.buttonStyle(.studioLink)
+                    Button("View invoices") { navigate(.invoices) }.buttonStyle(.studioLink)
                 }.frame(maxWidth: .infinity).frame(height: 180)
             }
         }
@@ -252,15 +322,27 @@ struct OverviewView: View {
                 Button("Review invoices") { showOverdue(data.cutoff, span.end, currency) }.buttonStyle(.studioLink)
             }
             Divider()
-            balance("Billed", totals?.invoiced ?? 0) { navigate(.invoices) }
-            balance("Outstanding", totals?.outstanding ?? 0) { navigate(.invoices) }
-            balance("Pending payouts", summary.report.pendingPayouts[currency, default: 0]) { navigate(.payouts) }
+            balance("Billed", totals?.invoiced ?? 0) { breakdown = .billed }
+            balance("Outstanding", totals?.outstanding ?? 0) { breakdown = .outstanding }
             if snapshot.retainers.isEmpty {
                 Button("Set up retainers") { navigate(.retainers) }.buttonStyle(.studioLink)
             } else {
                 balance("Monthly recurring", summary.report.closingMRR[currency, default: 0]) { navigate(.retainers) }
             }
             Button("Open Reports") { navigate(.reports) }.buttonStyle(.studioLink)
+            if let pending {
+                Divider()
+                Text("Today · All currencies").font(.callout).foregroundStyle(.secondary)
+                if pending.drafts > 0 {
+                    Button("Drafts (\(pending.drafts))", action: drafts).buttonStyle(.studioLink)
+                }
+                Button("Recurring invoices" + (pending.recurring.map { " (\($0) due)" } ?? ""), action: actions.recurring)
+                    .buttonStyle(.studioLink)
+                if pending.renewals > 0 {
+                    Button("Expense renewals (\(pending.renewals) due)", action: renewals).buttonStyle(.studioLink)
+                }
+                Button("Review follow-ups", action: actions.followUps).buttonStyle(.studioLink)
+            }
         }
     }
 
@@ -275,10 +357,19 @@ struct OverviewView: View {
     }
 
     private func activityList(_ data: OverviewData, _ currency: String) -> some View {
-        let rows = data.entries
+        let rows = activityFilter == nil ? data.entries : data.entries.filter { row in
+            switch (activityFilter, row.source) {
+            case (nil, _), (.invoices, .payment), (.expenses, .expense), (.reports, .expense), (.reports, .payout): true
+            case (.reports, .payment(let i)): data.snapshot.receipts[i].reference.source.kind == .directBank
+            default: false
+            }
+        }
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                heading(showAll ? "Activity" : "Recent activity")
+                if let activityFilter {
+                    heading(activityFilter == .reports ? "Net cash" : activityFilter == .expenses ? "Expenses" : "Collected")
+                    Button("Close") { self.activityFilter = nil; showAll = false }.buttonStyle(.studioLink)
+                } else { heading(showAll ? "Activity" : "Recent activity") }
                 Spacer()
                 if rows.count > 5 {
                     Button(showAll ? "Show less" : "View all (\(rows.count))") { showAll.toggle() }.buttonStyle(.studioLink)
@@ -297,7 +388,7 @@ struct OverviewView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(0..<(showAll ? rows.count : min(rows.count, 5)), id: \.self) { index in
                         let entry = activity(rows[index].source, in: data)
-                        let signed = entry.kind == "Expense" ? -entry.money.amount : entry.money.amount
+                        let signed = signedAmount(rows[index].source, in: data, entry: entry)
                         Divider()
                         Button { openRecord(entry.result) } label: {
                             HStack(spacing: 10) {
@@ -314,6 +405,12 @@ struct OverviewView: View {
                 }
             }
         }
+    }
+
+    private func signedAmount(_ source: OverviewData.Source, in data: OverviewData, entry: Activity) -> Decimal {
+        if case .expense = source { return -entry.money.amount }
+        if activityFilter == .reports, case .payment(let index) = source { return data.snapshot.receipts[index].net }
+        return entry.money.amount
     }
 
     private func status(_ label: String) -> some View {
@@ -333,7 +430,7 @@ struct OverviewView: View {
             let receipt = data.snapshot.receipts[index]
             return Activity(date: receipt.receivedAt, title: data.client(receipt.invoiceID) + " · " + receipt.reference.source.platform,
                             kind: "Payment", state: "Received", money: receipt.gross,
-                            result: .init(page: .payments, title: receipt.reference.externalID, transaction: receipt.reference))
+                            result: .init(page: .corrections, title: receipt.reference.externalID, receipt: receipt.reference))
         case .invoice(let index):
             let invoice = data.snapshot.invoices[index]
             let title = invoice.number.map { "Invoice " + $0 } ?? "Invoice"
@@ -348,7 +445,7 @@ struct OverviewView: View {
             let payout = data.snapshot.payouts[index]
             return Activity(date: payout.depositedAt, title: payout.reference.source.platform,
                             kind: "Payout", state: "Deposited", money: payout.bankAmount,
-                            result: .init(page: .payouts, title: payout.reference.externalID, transaction: payout.reference))
+                            result: .init(page: .corrections, title: payout.reference.externalID, payout: payout.reference))
         }
     }
 }
@@ -413,6 +510,30 @@ private struct FlowChart: View {
                     Text("Net " + point.net.displayAmount).foregroundStyle(cobalt).fontWeight(.semibold)
                 }.font(.callout).monospacedDigit().foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+private struct DailyReview: Sendable {
+    struct Key: Equatable {
+        let revision: UUID
+        let day: Date
+        let calendar: Calendar
+        let business: BusinessProfile
+    }
+    let drafts: Int
+    let recurring: Int?
+    let renewals: Int
+
+    init(_ snapshot: LedgerSnapshot, calendar: Calendar, business: BusinessProfile) {
+        let now = Date.now
+        let end = calendar.dateInterval(of: .day, for: now)?.end ?? now
+        drafts = snapshot.invoices.count(where: { $0.isDraft })
+        recurring = try? snapshot.billingProposals(at: now, calendar: calendar, business: business)
+            .count(where: { $0.draft.issued < end })
+        renewals = snapshot.latestRecurringExpenses.count {
+            guard let date = $0.schedule?.nextDate(in: calendar) else { return false }
+            return date < end
         }
     }
 }

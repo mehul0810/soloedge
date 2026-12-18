@@ -17,6 +17,10 @@ public enum LedgerStorageError: Error, Equatable {
 
 /// Validated records, independent of the file used to store them.
 public struct LedgerSnapshot: Sendable {
+    /// Compute once per immutable revision for both encoding and upgrade warnings.
+    public private(set) var storageVersion = 1
+    public var requiresFormat8: Bool { requiresDirectoryFormat8 || requiresExpenseFormat8 }
+
     /// In-memory identity for derived views. Never serialized.
     public let revision = UUID()
     public let companies: [ClientCompany]
@@ -74,6 +78,7 @@ public struct LedgerSnapshot: Sendable {
         try validateExpenses()
         try validateHistory()
         try validateCycles()
+        storageVersion = LedgerFileStore.version(for: self)
     }
 
     public var isEmpty: Bool {
@@ -108,7 +113,7 @@ public struct LedgerFileStore: Sendable {
     private static let billingVersion = 3
     private static let expenseVersion = 4
     private static let gstVersion = 5
-    public static let latestVersion = 6
+    public static let latestVersion = 8
     public let fileURL: URL
 
     public init(fileURL: URL) throws {
@@ -133,7 +138,7 @@ public struct LedgerFileStore: Sendable {
     @discardableResult
     public func save(_ snapshot: LedgerSnapshot, replacing revision: LedgerRevision? = nil) throws -> LedgerRevision {
         let data = try Self.encode(snapshot)
-        guard !(snapshot.requiresBillingFormat || snapshot.requiresFormat6) || data.count <= Self.backupLimitBytes else {
+        guard snapshot.storageVersion < Self.billingVersion || data.count <= Self.backupLimitBytes else {
             throw LedgerStorageError.backupTooLarge
         }
         return try withExclusiveWriter {
@@ -273,14 +278,23 @@ public struct LedgerFileStore: Sendable {
         let expenseReceipts: [ExpenseReceipt]?
     }
 
+    fileprivate static func version(for snapshot: LedgerSnapshot) -> Int {
+        if snapshot.requiresFormat8 { return 8 }
+        if snapshot.requiresFormat7 { return 7 }
+        if snapshot.requiresFormat6 { return 6 }
+        if snapshot.requiresGSTFormat { return gstVersion }
+        if snapshot.requiresExpenseFormat { return expenseVersion }
+        if snapshot.requiresBillingFormat { return billingVersion }
+        return snapshot.invoices.contains { !$0.lines.isEmpty } ? itemizedVersion : baseVersion
+    }
+
     private static func encode(_ snapshot: LedgerSnapshot) throws -> Data {
         let encoder = JSONEncoder()
         // Dates use Foundation's default Double seconds since its 2001 reference date.
         encoder.outputFormatting = [.sortedKeys]
         // Version 1 readers ignore optional line fields. A document that has
         // any line items must use a version those readers reject before decoding.
-        let version = snapshot.requiresFormat6 ? 6 : snapshot.requiresGSTFormat ? gstVersion : snapshot.requiresExpenseFormat ? expenseVersion : snapshot.requiresBillingFormat ? billingVersion :
-            (snapshot.invoices.contains { !$0.lines.isEmpty } ? itemizedVersion : baseVersion)
+        let version = snapshot.storageVersion
         return try encoder.encode(SnapshotDocument(version: version, invoices: snapshot.invoices,
                                              receipts: snapshot.receipts, payouts: snapshot.payouts,
                                              expenses: snapshot.expenses, retainers: snapshot.retainers,
@@ -303,7 +317,9 @@ public struct LedgerFileStore: Sendable {
                                          retainers: document.retainers, companies: document.companies ?? [],
                                          projects: document.projects ?? [], corrections: document.corrections ?? [],
                                          expenseReceipts: document.expenseReceipts ?? [])
-        guard records.requiresFormat6 == (version == 6),
+        guard records.requiresFormat8 == (version == 8),
+              version > 7 || records.requiresFormat7 == (version == 7),
+              version > 6 || records.requiresFormat6 == (version == 6),
               version > gstVersion || records.requiresGSTFormat == (version == gstVersion),
               (document.corrections != nil) == (version >= billingVersion),
               (document.expenseReceipts != nil) == (version >= expenseVersion),

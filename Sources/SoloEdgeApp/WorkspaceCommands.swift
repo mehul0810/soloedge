@@ -3,6 +3,8 @@ import SwiftUI
 struct WorkspaceActions {
     let newInvoice: () -> Void
     let newExpense: () -> Void
+    let newClient: () -> Void
+    let newProject: () -> Void
     let search: () -> Void
     let palette: () -> Void
     let recurring: () -> Void
@@ -19,6 +21,10 @@ struct WorkspaceCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
+            Button("New Client…") { actions?.newClient() }.keyboardShortcut("c", modifiers: [.command, .shift]).disabled(actions == nil)
+            Button("New Project…") { actions?.newProject() }.keyboardShortcut("p", modifiers: [.command, .shift]).disabled(actions == nil)
+            Button("Import & Backup…") { actions?.navigate(.transfers) }.disabled(actions == nil)
+            Divider()
             Button("New Invoice…") { actions?.newInvoice() }.keyboardShortcut("n").disabled(actions == nil)
             Button("New Expense…") { actions?.newExpense() }
                 .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(actions == nil)
@@ -30,8 +36,9 @@ struct WorkspaceCommands: Commands {
             Button("Find Command…") { actions?.palette() }.keyboardShortcut("k").disabled(actions == nil)
             Divider()
             ForEach(Array(WorkspacePage.allCases.enumerated()), id: \.element) { index, page in
+                let shortcut = index < 5 ? index + 1 : index + 3
                 Button(page.rawValue) { actions?.navigate(page) }
-                    .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1)))) : nil)
+                    .keyboardShortcut(shortcut <= 9 ? KeyboardShortcut(KeyEquivalent(Character(String(shortcut)))) : nil)
                     .disabled(actions == nil)
             }
         }
@@ -43,19 +50,20 @@ struct WorkspaceCommands: Commands {
 struct WorkspaceToolbar: CustomizableToolbarContent {
     let actions: WorkspaceActions
     let page: WorkspacePage
+    var hidden = false
     var body: some CustomizableToolbarContent {
         ToolbarItem(id: "find", placement: .automatic) {
-            Button("Search", systemImage: "magnifyingglass", action: actions.search)
-                .labelStyle(.iconOnly).help("Search all records (⌘F)")
+            if !hidden { Button("Search", systemImage: "magnifyingglass", action: actions.search)
+                .labelStyle(.iconOnly).help("Search all records (⌘F)") }
         }
         ToolbarItem(id: "expense", placement: .automatic) {
-            if page != .expenses {
+            if !hidden && page != .expenses {
                 Button("New Expense", systemImage: "creditcard", action: actions.newExpense)
                     .labelStyle(.iconOnly).help("Record an expense (⇧⌘E)")
             }
         }
         ToolbarItem(id: "invoice", placement: .primaryAction) {
-            if page != .invoices && page != .overview {
+            if !hidden && page != .invoices && page != .overview {
                 Button("New Invoice", systemImage: "doc.badge.plus", action: actions.newInvoice)
                     .labelStyle(.iconOnly).help("Create a draft (⌘N)")
             }
@@ -78,6 +86,8 @@ struct CommandPalette: View {
 
     private var matches: [Command] {
         let commands = [
+            Command(id: "New client", symbol: "person.badge.plus", perform: actions.newClient),
+            Command(id: "New project", symbol: "folder.badge.plus", perform: actions.newProject),
             Command(id: "New invoice", symbol: "doc.badge.plus", perform: actions.newInvoice),
             Command(id: "New expense", symbol: "creditcard", perform: actions.newExpense),
             Command(id: "Search all records", symbol: "magnifyingglass", perform: actions.search),

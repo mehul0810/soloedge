@@ -1,6 +1,13 @@
 import SwiftUI
 
+extension Color {
+    static func studioChrome(_ scheme: ColorScheme) -> Color {
+        scheme == .light ? Color(red: 0.93, green: 0.95, blue: 0.975) : Color(nsColor: .windowBackgroundColor)
+    }
+}
+
 struct StudioHeader<Controls: View>: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     let subtitle: String
     @ViewBuilder let controls: () -> Controls
@@ -27,7 +34,7 @@ struct StudioHeader<Controls: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 24).padding(.vertical, 14)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.32))
+        .background(Color.studioChrome(scheme))
     }
 }
 
@@ -54,10 +61,6 @@ struct StudioSidebar: View {
     let settings: () -> Void
     let backupWarning: String?
     @Environment(\.colorScheme) private var scheme
-    @State private var more = false
-
-    private let secondary: [WorkspacePage] = [.clients, .retainers, .payments, .payouts, .corrections, .transfers]
-
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 9) {
@@ -78,10 +81,11 @@ struct StudioSidebar: View {
                 .accessibilityLabel("Switch Profile, " + profile)
             ScrollView {
                 VStack(spacing: 3) {
-                    links([.overview, .invoices, .expenses, .projects, .reports])
-                    DisclosureGroup("More", isExpanded: $more) {
-                        links(secondary)
-                    }.padding(.top, 6)
+                    links([.overview, .invoices, .expenses])
+                    Divider().padding(.vertical, 6)
+                    links([.clients, .projects, .retainers])
+                    Divider().padding(.vertical, 6)
+                    links([.reports, .corrections])
                 }
             }
             if let backupWarning {
@@ -92,8 +96,8 @@ struct StudioSidebar: View {
             }.buttonStyle(.studioRow).padding(.bottom, 10)
         }
         .padding(.horizontal, 10)
-        .background(scheme == .light ? Color(red: 0.93, green: 0.95, blue: 0.975) : Color(nsColor: .windowBackgroundColor))
-        .onChange(of: page, initial: true) { if secondary.contains(page) { more = true } }
+        .background(Color.studioChrome(scheme))
+
     }
 
     private func links(_ pages: [WorkspacePage]) -> some View {

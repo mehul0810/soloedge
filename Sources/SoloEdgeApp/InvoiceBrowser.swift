@@ -36,6 +36,7 @@ struct InvoiceBrowser<Detail: View>: View {
     let create: () -> Void
     @ViewBuilder let detail: () -> Detail
     @State private var selected = Set<UUID>()
+    @State private var previewID: UUID?
     @FocusState private var searching: Bool
     @AppStorage("invoice.status") private var lastStatus = InvoiceFilter.Status.all
     @AppStorage("invoices.columns") private var columns = TableColumnCustomization<Row>()
@@ -91,10 +92,17 @@ struct InvoiceBrowser<Detail: View>: View {
             let row = Row(invoice: invoice, client: clients[invoice.companyID] ?? "Unlinked client",
                           project: projects[invoice.projectID] ?? "Reporting only", balance: invoice.isDraft ? 0 : adjusted - received,
                           status: status, linked: projects[invoice.projectID] != nil)
-            if !query.isEmpty && ![row.client, row.project, row.label, row.id.uuidString, invoice.total.currency,
-                                   invoice.total.decimalText, row.amount,
-                                   invoice.total.amount.formatted(.number.grouping(.never).precision(.fractionLength(2...38)))].contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
-                return nil
+            // Format money only for numeric searches that did not already match text.
+            if !query.isEmpty && !row.client.localizedCaseInsensitiveContains(query)
+                && !row.project.localizedCaseInsensitiveContains(query)
+                && !row.label.localizedCaseInsensitiveContains(query)
+                && !invoice.total.currency.localizedCaseInsensitiveContains(query)
+                && !row.id.uuidString.localizedCaseInsensitiveContains(query) {
+                guard query.contains(where: { $0.isNumber || $0.isPunctuation }),
+                      invoice.total.decimalText.localizedCaseInsensitiveContains(query) ||
+                      row.amount.localizedCaseInsensitiveContains(query) ||
+                      invoice.total.amount.formatted(.number.grouping(.never).precision(.fractionLength(2...38)))
+                        .localizedCaseInsensitiveContains(query) else { return nil }
             }
             return row
         }.sorted(using: order)
@@ -147,6 +155,23 @@ struct InvoiceBrowser<Detail: View>: View {
                 .padding(.trailing, 8).padding(.bottom, 10)
             }
             .background(scheme == .dark ? Color(nsColor: .windowBackgroundColor) : Color(red: 0.974, green: 0.98, blue: 0.99))
+        }
+        .sheet(isPresented: Binding(get: { previewID != nil }, set: { if !$0 { previewID = nil } })) {
+            if let item = snapshot.invoices.first(where: { $0.id == previewID }),
+               let client = snapshot.companies.first(where: { $0.id == item.companyID }),
+               let project = snapshot.projects.first(where: { $0.id == item.projectID }) {
+                VStack(spacing: 0) {
+                    LiveInvoicePreview(invoice: item, company: client, project: project,
+                                       zone: calendar.timeZone, savedSnapshot: snapshot)
+                    HStack {
+                        Spacer()
+                        Button("Close") { previewID = nil }.keyboardShortcut(.cancelAction).buttonStyle(.studioSecondary)
+                    }.studioFooter()
+                }.frame(minWidth: 490, idealWidth: 640, minHeight: 420, idealHeight: 720)
+                    .onKeyPress(.space) { previewID = nil; return .handled }
+            } else {
+                Button("Close unavailable preview") { previewID = nil }.keyboardShortcut(.cancelAction).padding()
+            }
         }
         .onChange(of: focused, initial: true) {
             if let focused { selected = [focused] }
@@ -356,9 +381,15 @@ struct InvoiceBrowser<Detail: View>: View {
                 .environment(\.defaultMinListRowHeight, 49)
                 .font(.system(size: 14))
                 .alternatingRowBackgrounds(.disabled)
+                .onKeyPress(.space) {
+                    guard active.count == 1, let current, current.linked else { return .ignored }
+                    previewID = current.id
+                    return .handled
+                }
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     if ids.count == 1, let row = items.first(where: { ids.contains($0.id) }), row.linked {
                         Button("Open Invoice") { open(row.invoice) }
+                        Button("Preview PDF") { previewID = row.id }
                     }
                 } primaryAction: { ids in
                     if ids.count == 1, let row = items.first(where: { ids.contains($0.id) }), row.linked { open(row.invoice) }
@@ -372,6 +403,8 @@ struct InvoiceBrowser<Detail: View>: View {
                 if active.count > 1 {
                     Text("\(active.count) selected · \(active.count { $0.status == .overdue }) overdue")
                     Button("Clear Selection") { choose([], in: items) }.buttonStyle(.studioLink)
+                } else if let current, current.linked {
+                    Button("Preview PDF") { previewID = current.id }.buttonStyle(.studioLink).help("Preview PDF (Space)")
                 } else if focused == nil && !items.isEmpty {
                     Text("Select an invoice to view details").foregroundStyle(.secondary)
                 }

@@ -106,11 +106,16 @@ public struct Expense: Sendable, Codable, Equatable {
     public let category: ExpenseCategory?
     public let schedule: ExpenseSchedule?
     public let receiptID: UUID?
+    public let vendor: String?
+    public let projectID: UUID?
     public let includedGST: Money?
 
     public init(id: UUID = UUID(), money: Money, date: Date, memo: String? = nil,
                 category: ExpenseCategory? = nil, schedule: ExpenseSchedule? = nil, receiptID: UUID? = nil,
-                includedGST: Money? = nil) {
+                includedGST: Money? = nil, vendor: String? = nil, projectID: UUID? = nil) {
+        let name = vendor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.vendor = name == "" ? nil : name
+        self.projectID = projectID
         self.includedGST = includedGST
         self.category = category
         self.schedule = schedule

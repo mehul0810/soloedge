@@ -102,11 +102,27 @@ struct OverviewData: Sendable {
     let cutoff: Date
     let overdueCount: Int
     let latest: Date?
+    struct Leader: Sendable, Identifiable {
+        let id: UUID
+        let name: String
+        let amount: Decimal
+    }
+    let leaders: [Leader]
     let entries: [Entry]
     let points: [FlowPoint]
     private let names: [UUID: String]
     private let companies: [UUID: UUID]
     private let paid: [UUID: Decimal]
+
+    func balanceRows(currency: String, outstanding: Bool) -> [(Invoice, Decimal)] {
+        snapshot.invoices.compactMap { invoice in
+            guard !invoice.isDraft, invoice.total.currency == currency, invoice.issued < span.end else { return nil }
+            let closing = invoice.adjustedAmount(before: span.end)
+            let opening = invoice.issued < span.start ? invoice.adjustedAmount(before: span.start) : 0
+            let amount = closing - (outstanding ? paid[invoice.id, default: 0] : opening)
+            return amount == 0 ? nil : (invoice, amount)
+        }
+    }
 
     func client(_ invoiceID: UUID) -> String {
         companies[invoiceID].flatMap { names[$0] } ?? "Unlinked client"
@@ -155,6 +171,16 @@ struct OverviewData: Sendable {
             rows.append(Entry(date: item.depositedAt, source: .payout(index)))
             incoming[calendar.startOfDay(for: item.depositedAt), default: 0] += item.bankAmount.amount
         }
+        var collections: [UUID: Decimal] = [:]
+        for entry in rows {
+            guard case .payment(let index) = entry.source else { continue }
+            let item = snapshot.receipts[index]
+            if let client = companies[item.invoiceID] { collections[client, default: 0] += item.gross.amount }
+        }
+        let labels = names
+        leaders = collections.compactMap { id, amount in
+            labels[id].map { Leader(id: id, name: $0, amount: amount) }
+        }.sorted { $0.amount == $1.amount ? $0.name < $1.name : $0.amount > $1.amount }.prefix(3).map { $0 }
         self.paid = paid
         self.companies = companies
         self.latest = latest

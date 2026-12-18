@@ -11,18 +11,22 @@ public enum InvoiceWorkspaceError: Error, Equatable {
 public struct ClientCompany: Codable, Identifiable, Sendable {
     public let id: UUID
     public let name: String
+    public let details: ClientDetails?
 
-    init(id: UUID = UUID(), name: String) throws {
+    init(id: UUID = UUID(), name: String, details: ClientDetails? = nil) throws {
         self.id = id
+        self.details = details?.normalized
+        guard self.details?.validationIssue == nil else { throw InvoiceWorkspaceError.invalidProject }
         self.name = try Self.validatedName(name)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name }
+    private enum CodingKeys: String, CodingKey { case id, name, details }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(id: values.decode(UUID.self, forKey: .id),
-                      name: values.decode(String.self, forKey: .name))
+                      name: values.decode(String.self, forKey: .name),
+                      details: values.decodeIfPresent(ClientDetails.self, forKey: .details))
     }
 
     fileprivate static func validatedName(_ input: String) throws -> String {
@@ -36,20 +40,24 @@ public struct ClientProject: Codable, Identifiable, Sendable {
     public let id: UUID
     public let companyID: UUID
     public let name: String
+    public let details: ProjectDetails?
 
-    init(id: UUID = UUID(), companyID: UUID, name: String) throws {
+    init(id: UUID = UUID(), companyID: UUID, name: String, details: ProjectDetails? = nil) throws {
         self.id = id
+        self.details = details?.normalized
+        guard self.details?.validationIssue == nil else { throw InvoiceWorkspaceError.invalidProject }
         self.companyID = companyID
         self.name = try ClientCompany.validatedName(name)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, companyID, name }
+    private enum CodingKeys: String, CodingKey { case id, companyID, name, details }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(id: values.decode(UUID.self, forKey: .id),
                       companyID: values.decode(UUID.self, forKey: .companyID),
-                      name: values.decode(String.self, forKey: .name))
+                      name: values.decode(String.self, forKey: .name),
+                      details: values.decodeIfPresent(ProjectDetails.self, forKey: .details))
     }
 }
 
@@ -68,15 +76,15 @@ public struct InvoiceWorkspace {
     }
 
     @discardableResult
-    public mutating func addCompany(name: String) throws -> ClientCompany {
-        let company = try ClientCompany(name: name)
+    public mutating func addCompany(name: String, details: ClientDetails? = nil) throws -> ClientCompany {
+        let company = try ClientCompany(name: name, details: details)
         try save(companies: snapshot.companies + [company], projects: snapshot.projects, invoices: snapshot.invoices)
         return company
     }
 
     @discardableResult
-    public mutating func addProject(name: String, companyID: UUID) throws -> ClientProject {
-        let project = try ClientProject(companyID: companyID, name: name)
+    public mutating func addProject(name: String, companyID: UUID, details: ProjectDetails? = nil) throws -> ClientProject {
+        let project = try ClientProject(companyID: companyID, name: name, details: details)
         try save(companies: snapshot.companies, projects: snapshot.projects + [project], invoices: snapshot.invoices)
         return project
     }

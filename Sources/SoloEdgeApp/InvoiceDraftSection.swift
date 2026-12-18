@@ -6,12 +6,20 @@ struct InvoiceDraftSection: View {
     @Environment(\.calendar) private var accounting
     @Environment(\.dismiss) private var dismiss
     @State private var discarding = false
+    @State private var switchingTo: UUID?
+    @State private var services: [InvoiceLine] = []
+    @State private var datedCopy = false
+    private let defaults: GSTDefaults
     @State private var form: Fields
     @State private var initial: Fields
     private let editing: Bool
     private let copying: Bool
     private let billingCycle: BillingCycle?
-    private let snapshot: LedgerSnapshot
+    @State private var snapshot: LedgerSnapshot
+    @State private var setup: SetupRoute?
+    @State private var nextSetup: SetupRoute?
+    @State private var createdProject: UUID?
+    private let saveDirectory: (DirectoryDraft) throws -> LedgerSnapshot
     private let initialProject: UUID
     @State private var projectID: UUID
     @State private var invoiceID: UUID
@@ -88,6 +96,21 @@ struct InvoiceDraftSection: View {
             }
         }
 
+        mutating func applyDirectory(_ snapshot: LedgerSnapshot, projectID: UUID) {
+            guard let project = snapshot.projects.first(where: { $0.id == projectID }),
+                  let company = snapshot.companies.first(where: { $0.id == project.companyID }) else { return }
+            billTo = company.details?.billingAddress ?? ""
+            gst.recipient = company.details?.gstin ?? ""
+            currency = project.details?.currency ?? company.details?.currency ?? currency
+            terms = company.details?.terms ?? terms
+            netDays = project.details?.dueDays ?? company.details?.dueDays ?? netDays
+            if project.details?.billingType == "Hourly" {
+                itemized = true
+                let fallback = company.details?.currency == currency ? company.details?.hourlyRate : nil
+                lines = [DraftLine(unit: .hours, rate: project.details?.hourlyRate ?? fallback ?? "")]
+            }
+        }
+
         func makeLines() throws -> [InvoiceLine] {
             try lines.map { try $0.invoiceLine(currency: currency) }
         }
@@ -105,13 +128,17 @@ struct InvoiceDraftSection: View {
     }
 
     init(snapshot: LedgerSnapshot, projectID: UUID, original: Invoice?, editing: Bool, proposedCycle: BillingCycle? = nil, defaults: GSTDefaults = .init(),
+         saveDirectory: @escaping (DirectoryDraft) throws -> LedgerSnapshot,
          save: @escaping (Invoice) throws -> Void,
          showError: @escaping (any Error) -> Void) {
-        self.snapshot = snapshot
+        _snapshot = State(initialValue: snapshot)
+        self.saveDirectory = saveDirectory
         initialProject = projectID
         _projectID = State(initialValue: projectID)
         _invoiceID = State(initialValue: editing ? original?.id ?? UUID() : UUID())
-        let fields = Fields(original: original, editing: editing, defaults: defaults)
+        self.defaults = defaults
+        var fields = Fields(original: original, editing: editing, defaults: defaults)
+        if original == nil { fields.applyDirectory(snapshot, projectID: projectID) }
         _form = State(initialValue: fields)
         _initial = State(initialValue: fields)
         self.editing = editing
@@ -119,6 +146,82 @@ struct InvoiceDraftSection: View {
         self.copying = original != nil && !editing
         self.save = save
         self.showError = showError
+    }
+
+    private func requestProject(_ id: UUID) {
+        if form == initial { switchProject(id) } else { switchingTo = id }
+    }
+
+    // Wait for the child sheet to close before presenting the next step or a discard warning.
+    private func finishSetupStep() {
+        if let nextSetup {
+            self.nextSetup = nil
+            setup = nextSetup
+        } else if let createdProject {
+            self.createdProject = nil
+            requestProject(createdProject)
+        }
+    }
+
+    @ViewBuilder private func setupSheet(_ route: SetupRoute) -> some View {
+        switch route {
+        case .choose:
+            let clientID = snapshot.projects.first(where: { $0.id == projectID })?.companyID
+            ClientChooser(snapshot: snapshot, selected: clientID) { id in
+                nextSetup = id.map { .project($0, .invoice) } ?? .client(.invoice)
+                setup = nil
+            }
+        case .client:
+            DirectoryEditor(draft: DirectoryDraft(parent: nil), snapshot: snapshot) { draft in
+                let updated = try saveDirectory(draft)
+                snapshot = updated
+                if let client = updated.companies.last { nextSetup = .project(client.id, .invoice) }
+            }
+        case .project(let parent, _):
+            DirectoryEditor(draft: DirectoryDraft(parent: parent), snapshot: snapshot) { draft in
+                let updated = try saveDirectory(draft)
+                snapshot = updated
+                createdProject = updated.projects.last?.id
+            }
+        }
+    }
+
+    private func switchProject(_ id: UUID) {
+        var replacement = Fields(original: nil, editing: false, defaults: defaults)
+        replacement.applyDirectory(snapshot, projectID: id)
+        form = replacement
+        initial = replacement
+        projectID = id
+        switchingTo = nil
+    }
+
+    private var suggestedHourlyRate: String? {
+        guard let project = snapshot.projects.first(where: { $0.id == projectID }) else { return nil }
+        let client = snapshot.companies.first(where: { $0.id == project.companyID })?.details
+        if let rate = project.details?.hourlyRate {
+            return project.details?.currency == form.currency ? rate : nil
+        }
+        return client?.currency == form.currency ? client?.hourlyRate : nil
+    }
+
+    private var recentServices: [InvoiceLine] {
+        var seen = Set<String>()
+        var services = [InvoiceLine]()
+        for invoice in snapshot.invoices.reversed() where invoice.projectID == projectID && invoice.total.currency == form.currency {
+            for line in invoice.lines where seen.insert(line.description).inserted {
+                services.append(line)
+                if services.count == 12 { return services }
+            }
+        }
+        return services
+    }
+
+    private func insert(_ line: DraftLine) {
+        if let last = form.lines.last, last.detail.isEmpty && last.quantity.isEmpty && last.amount.isEmpty,
+           (last.rate.isEmpty && last.unit == nil) || (form.lines.count == 1 && last == initial.lines.first) {
+            form.lines.removeLast()
+        }
+        form.lines.append(line)
     }
 
     private var dueDate: Date {
@@ -208,6 +311,27 @@ struct InvoiceDraftSection: View {
             }
         }
         .studioSurface()
+        .onChange(of: projectID, initial: true) { services = recentServices }
+        .onChange(of: form.currency) { services = recentServices }
+        .sheet(item: $setup, onDismiss: finishSetupStep, content: setupSheet)
+        .interactiveDismissDisabled(form != initial || projectID != initialProject)
+        .onAppear {
+            guard copying, billingCycle == nil, !datedCopy else { return }
+            datedCopy = true
+            let interval = accounting.dateComponents([.day], from: accounting.startOfDay(for: form.issued),
+                                                      to: accounting.startOfDay(for: dueDate)).day ?? 0
+            form.issued = accounting.startOfDay(for: .now)
+            form.due = accounting.date(byAdding: .day, value: interval, to: form.issued)
+            initial = form
+        }
+        .confirmationDialog("Switch projects and discard the current draft entries?", isPresented: Binding(
+            get: { switchingTo != nil }, set: { if !$0 { switchingTo = nil } }
+        ), presenting: switchingTo) { id in
+            Button("Discard Entries and Switch", role: .destructive) { switchProject(id) }
+            Button("Keep Editing", role: .cancel) {}
+        } message: { _ in
+            Text("This resets charges, dates, tax and billing details for the new project.")
+        }
         .frame(minWidth: 490, idealWidth: 990, maxWidth: 1440, minHeight: 420, idealHeight: 660, maxHeight: 1000)
     }
 
@@ -215,11 +339,12 @@ struct InvoiceDraftSection: View {
         Section("Invoice for") {
             let names = Dictionary(uniqueKeysWithValues: snapshot.companies.map { ($0.id, $0.name) })
             if !editing && !copying {
-                Picker("Client and project", selection: $projectID) {
-                    ForEach(snapshot.projects) { project in
-                        Text((names[project.companyID] ?? "Client") + " · " + project.name).tag(project.id)
-                    }
+                InvoiceProjectPicker(projects: snapshot.projects, names: names, selection: projectID, choose: requestProject)
+                HStack(spacing: 16) {
+                    Button("New client…") { setup = .client(.invoice) }.buttonStyle(.studioLink)
+                    Button("New project…") { setup = .choose(.invoice) }.buttonStyle(.studioLink)
                 }
+                Text("Clients and projects save separately from this invoice.").font(.callout).foregroundStyle(.secondary)
             } else if let project = snapshot.projects.first(where: { $0.id == projectID }) {
                 Text((names[project.companyID] ?? "Client") + " · " + project.name)
             }
@@ -234,10 +359,14 @@ struct InvoiceDraftSection: View {
                 Text("Term length in months · \(billingCycle.months). Check dates and terms before saving.")
                     .foregroundStyle(.secondary)
             } else if copying {
-                Text("Check the copied dates and terms. The new draft has no payments or invoice number.")
+                Text("Dates start today with the original payment interval. Review the terms. The new draft has no payments or invoice number.")
                     .foregroundStyle(.secondary)
             }
             TextField("Currency code", text: $form.currency)
+            if form.currency != initial.currency && (!form.amount.isEmpty || form.lines.contains(where: { !$0.rate.isEmpty || !$0.amount.isEmpty })) {
+                Text("Changing currency does not convert amounts. Check the rates and totals.")
+                    .foregroundStyle(.secondary)
+            }
             Toggle("Use line items", isOn: $form.itemized).disabled(form.useGST)
             if form.itemized {
                 lineEditor
@@ -284,7 +413,7 @@ struct InvoiceDraftSection: View {
                 }
             )) {
                 Text("Same day").tag(0)
-                ForEach([7, 15, 30, 45, 60], id: \.self) { days in Text("Net \(days)").tag(days) }
+                ForEach(Set([7, 15, 30, 45, 60, form.netDays]).filter { $0 > 0 }.sorted(), id: \.self) { days in Text("Net \(days)").tag(days) }
                 Text("Custom date").tag(-1)
             }
             DatePicker("Due date", selection: Binding(get: { dueDate }, set: { form.due = $0 }),
@@ -303,13 +432,13 @@ struct InvoiceDraftSection: View {
 
     private func footer(_ draft: Invoice?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if (billingCycle != nil || draft?.requiresFormat6 == true) && !snapshot.requiresFormat6 {
+            if (billingCycle != nil || draft?.requiresFormat6 == true) && snapshot.storageVersion < 6 {
                 Text("Saving upgrades this ledger to format 6. Older builds cannot open it. Keep a backup before saving.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else if (form.useGST || form.logo != nil) && !snapshot.requiresGSTFormat && !snapshot.requiresFormat6 {
+            } else if (form.useGST || form.logo != nil) && snapshot.storageVersion < 5 {
                 Text("Saving GST details or an invoice logo upgrades this ledger to format 5. Keep a backup for older builds.")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if !snapshot.requiresBillingFormat && !snapshot.requiresFormat6 {
+            } else if snapshot.storageVersion < 3 {
                 Text("Saving uses format 3. Older builds cannot open it. Save a private backup first if you need to return to an older build.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -377,7 +506,28 @@ struct InvoiceDraftSection: View {
                 }
             }
         }
-        Button("Add Line") { form.lines.append(DraftLine()) }.buttonStyle(.studioLink)
+        HStack {
+            Button("Add Line") { form.lines.append(DraftLine()) }.buttonStyle(.studioLink)
+            if let rate = suggestedHourlyRate {
+                Button("Add hours · " + form.currency + " " + rate) {
+                    insert(DraftLine(unit: .hours, rate: rate))
+                }.buttonStyle(.studioLink)
+            }
+        }
+        if !services.isEmpty {
+            Menu("Reuse a service from this project") {
+                ForEach(services.indices, id: \.self) { index in
+                    let service = services[index]
+                    let amount = service.unitRate ?? service.amount
+                    let suffix = service.unit.map { " / " + $0.singular } ?? ""
+                    Button(service.description + " · " + amount.currency + " " + amount.decimalText + suffix) {
+                        insert(DraftLine(detail: service.description,
+                                         amount: service.unit == nil ? service.amount.decimalText : "",
+                                         unit: service.unit, rate: service.unitRate?.decimalText ?? ""))
+                    }
+                }
+            }
+        }
         if let total = try? InvoiceLine.total(for: form.makeLines()) {
             LabeledContent(form.useGST ? "Service value" : "Invoice total", value: "\(total.currency) \(total.decimalText)")
                 .font(.headline).monospacedDigit()

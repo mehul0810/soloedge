@@ -4,7 +4,7 @@ import LedgerCore
 import SwiftUI
 
 private extension Expense {
-    var expenseLabel: String { memo ?? categoryName }
+    var expenseLabel: String { memo ?? vendor ?? categoryName }
 
     var symbol: String {
         switch category {
@@ -166,9 +166,11 @@ struct ExpenseInspector: View {
     @Environment(\.calendar) private var calendar
     let expense: Expense
     let receipt: ExpenseReceipt?
+    let project: String?
     let compact: Bool
     let close: () -> Void
     let correct: () -> Void
+    let duplicate: () -> Void
     @State private var preview = false
 
     var body: some View {
@@ -182,6 +184,8 @@ struct ExpenseInspector: View {
                     .font(.system(size: 22, weight: .bold)).textSelection(.enabled)
                     .accessibilityAddTraits(.isHeader).fixedSize(horizontal: false, vertical: true)
                 Text(expense.date.accountingDate(calendar)).foregroundStyle(.secondary).padding(.top, 6).padding(.bottom, 12)
+                if let vendor = expense.vendor { detail("Vendor", symbol: "storefront") { Text(vendor) } }
+                if let project { detail("Project", symbol: "folder") { Text(project) } }
                 detail("Category", symbol: expense.symbol) { Text(expense.categoryName) }
                 detail("Amount", symbol: "cylinder") {
                     let code = expense.money.currency
@@ -200,11 +204,15 @@ struct ExpenseInspector: View {
                 if let receipt {
                     Text(receipt.name).lineLimit(2).truncationMode(.middle).help(receipt.name)
                         .font(.callout).foregroundStyle(.secondary).padding(.top, 15)
-                    Button("View receipt") { preview = true }
+                    Button("View receipt") { preview = true }.keyboardShortcut(.space, modifiers: [])
                         .buttonStyle(.studioLink).padding(.vertical, 10)
                         .sheet(isPresented: $preview) { ExpenseAttachmentPreview(file: receipt) }
                     SaveReceiptButton(file: receipt)
                 }
+                Button("Duplicate expense…", action: duplicate)
+                    .buttonStyle(.studioSecondary).keyboardShortcut("d")
+                    .help("Copy details with today’s date, without the receipt or repeat schedule.")
+                    .padding(.top, 16)
                 Button("Correct or Reverse Expense…", action: correct)
                     .buttonStyle(.studioLink).padding(.vertical, 20)
             }

@@ -20,7 +20,7 @@ struct ExpenseScanReview: View {
             Form {
                 if let values = suggestions {
                     Section("Choose which fields to replace") {
-                        if let text = values.merchant { Toggle("Expense note · " + text, isOn: $merchant) }
+                        if let text = values.merchant { Toggle("Vendor · " + text, isOn: $merchant) }
                         if let day = values.date { Toggle("Date · " + day.accountingDate(calendar), isOn: $date) }
                         if let total = values.amount {
                             Toggle("Amount · " + (values.currency ?? entry.currency) + " " + total, isOn: $amount)
@@ -51,7 +51,7 @@ struct ExpenseScanReview: View {
                 Spacer()
                 Button("Apply selected") {
                     guard let values = suggestions, entry.receipt?.id == receipt.id else { return }
-                    if merchant, let value = values.merchant { entry.memo = value }
+                    if merchant, let value = values.merchant { entry.vendor = value }
                     if date, let value = values.date { entry.date = value }
                     if amount, let value = values.amount {
                         entry.amount = value

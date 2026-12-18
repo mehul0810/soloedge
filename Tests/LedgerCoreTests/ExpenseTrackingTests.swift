@@ -113,3 +113,31 @@ private func isolatedExpenses(_ body: (LedgerFileStore, URL) throws -> Void) thr
     let orphan = try Expense(money: Money(10, "INR"), date: .now, receiptID: UUID())
     #expect(throws: ExpenseError.invalidReceipt) { try LedgerSnapshot(expenses: [orphan]) }
 }
+
+@Test func expenseAttributionIsValidatedAndSurvivesReversal() throws {
+    try isolatedExpenses { store, _ in
+        var workspace = try InvoiceWorkspace(store: store)
+        let client = try workspace.addCompany(name: "Example")
+        let project = try workspace.addProject(name: "Web", companyID: client.id)
+        let expense = try workspace.recordExpense(amount: "12", currency: "USD", date: .now, memo: "Server",
+                                                 category: .hosting, cadence: nil, receipt: nil,
+                                                 vendor: "  Example Host ", projectID: project.id)
+        let loaded = try store.load()
+        #expect(loaded.expenses.first?.projectID == project.id)
+        #expect(loaded.expenses.first?.vendor == "Example Host")
+        #expect(loaded.suggestedCategory(vendor: " example HOST") == .hosting)
+        #expect(loaded.suggestedCategory(vendor: "example") == nil)
+        let bytes = try store.exportData()
+        #expect(try LedgerFileStore.previewBackup(bytes).version == 8)
+        #expect(throws: InvoiceWorkspaceError.invalidProject) {
+            try workspace.recordExpense(amount: "12", currency: "USD", date: .now, memo: "",
+                                        category: nil, cadence: nil, receipt: nil, projectID: UUID())
+        }
+        #expect(try store.exportData() == bytes)
+        try workspace.correct(.expense(expense), replacingWith: nil, reason: "Wrong project")
+        let reversed = try store.load()
+        #expect(reversed.expenses.isEmpty)
+        #expect(reversed.suggestedCategory(vendor: "Example Host") == nil)
+        #expect(try LedgerFileStore.previewBackup(store.exportData()).version == 8)
+    }
+}

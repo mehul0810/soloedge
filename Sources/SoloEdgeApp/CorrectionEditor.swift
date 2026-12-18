@@ -46,6 +46,8 @@ private extension LedgerEntry {
             if let fee = receipt.fee { parts.append("Fee \(fee.decimalText)") }
             parts.append("Invoice \(receipt.invoiceID.uuidString)")
         case .expense(let expense):
+            if let vendor = expense.vendor { parts.append(vendor) }
+            if let project = expense.projectID { parts.append("Project " + project.uuidString) }
             if let memo = expense.memo { parts.append(memo) }
             parts.append(expense.categoryName)
             if let plan = expense.schedule { parts.append(plan.stopped ? "Repeats stopped" : plan.cadence.label) }
@@ -74,6 +76,8 @@ struct CorrectionEditor: View {
         var currency: String
         var date: Date
         var memo = ""
+        var vendor = ""
+        var expenseProject: UUID?
         var includedGST = ""
         var category: ExpenseCategory?
         var schedule: ExpenseSchedule?
@@ -93,6 +97,8 @@ struct CorrectionEditor: View {
             case .invoice(let invoice): reverse = invoice.isDraft
             case .receipt(let receipt): fee = receipt.fee?.decimalText ?? ""
             case .expense(let expense):
+                vendor = expense.vendor ?? ""
+                expenseProject = expense.projectID
                 memo = expense.memo ?? ""
                 includedGST = expense.includedGST?.decimalText ?? ""
                 category = expense.category
@@ -192,11 +198,13 @@ struct CorrectionEditor: View {
                     TextField("Reason for correction", text: $fields.reason, axis: .vertical).lineLimit(2...5)
                 }
                 Section("Before you confirm") {
-                    if !fields.reverse && !fields.includedGST.isEmpty && !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat {
+                    if !fields.reverse && snapshot.storageVersion < 8 && (fields.expenseProject != nil || !fields.vendor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        Text("Saving vendor or project details requires format 8. Keep a backup for older builds.")
+                    } else if !fields.reverse && !fields.includedGST.isEmpty && snapshot.storageVersion < 5 {
                         Text("Saving included GST requires format 5. Keep a backup for older builds.")
-                    } else if !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat && !fields.reverse && (fields.category != nil || fields.file != nil) {
+                    } else if snapshot.storageVersion < 4 && !fields.reverse && (fields.category != nil || fields.file != nil) {
                         Text("This upgrades the ledger to format 4. Save a private backup first if you need an older build.")
-                    } else if !snapshot.requiresFormat6 && !snapshot.requiresBillingFormat {
+                    } else if snapshot.storageVersion < 3 {
                         Text("This saves in format 3. Older builds cannot open it. Save a private backup first if you may need to roll back.")
                     }
                     Text(impact)
@@ -262,6 +270,7 @@ struct CorrectionEditor: View {
         DatePicker(dateLabel, selection: $fields.date, displayedComponents: .date)
         switch original {
         case .expense(let expense):
+            ExpenseAttribution(vendor: $fields.vendor, project: $fields.expenseProject, snapshot: snapshot)
             CategoryPicker(category: $fields.category)
             if fields.currency.uppercased() == "INR" || !fields.includedGST.isEmpty {
                 TextField("GST included in total (optional INR)", text: $fields.includedGST)
@@ -317,7 +326,8 @@ struct CorrectionEditor: View {
             let memo = fields.memo.trimmingCharacters(in: .whitespacesAndNewlines)
             return .expense(try Expense(id: old.id, money: money, date: date, memo: memo.isEmpty ? nil : memo,
                                     category: fields.category, schedule: fields.schedule, receiptID: fields.file?.id,
-                                    includedGST: fields.includedGST.isEmpty ? nil : Money(exactText: fields.includedGST, currency: "INR")))
+                                    includedGST: fields.includedGST.isEmpty ? nil : Money(exactText: fields.includedGST, currency: "INR"),
+                                    vendor: fields.vendor, projectID: fields.expenseProject))
         case .retainer(let old):
             let end = fields.end == old.endsAt ? fields.end : calendar.startOfDay(for: fields.end)
             return .retainer(try Retainer(id: old.id, amountPerTerm: money, monthsPerTerm: fields.months,

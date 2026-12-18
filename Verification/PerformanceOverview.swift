@@ -34,6 +34,12 @@ enum PerformanceOverview {
             preconditionFailure()
         }
         let januaryReport = try ledger.report(months[0])
+        for (code, data) in [("USD", january), ("INR", bank)] {
+            let total = januaryReport.invoiceTotals[code]!
+            precondition(data.balanceRows(currency: code, outstanding: false).reduce(Decimal.zero) { $0 + $1.1 } == total.invoiced)
+            precondition(data.balanceRows(currency: code, outstanding: true).reduce(Decimal.zero) { $0 + $1.1 } == total.outstanding)
+            precondition(data.leaders.count == 3 && data.leaders.allSatisfy { $0.amount > 0 })
+        }
         precondition(bank.points.last?.deposits == januaryReport.bankDeposits["INR"])
         precondition(january.points.last?.deposits == januaryReport.bankDeposits["USD"])
         precondition(january.client(snapshot.invoices[0].id) == "Example 0")

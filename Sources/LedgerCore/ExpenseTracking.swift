@@ -98,13 +98,32 @@ extension LedgerSnapshot {
         corrections.compactMap { if case .expense(let old) = $0.original { old } else { nil } }
     }
 
+    public var requiresExpenseFormat8: Bool {
+        func attributed(_ item: Expense) -> Bool { item.vendor != nil || item.projectID != nil }
+        return expenses.contains(where: attributed) || corrections.contains { change in
+            if case .expense(let old) = change.original, attributed(old) { return true }
+            if case .expense(let new) = change.replacement, attributed(new) { return true }
+            return false
+        }
+    }
+
+    public func suggestedCategory(vendor: String) -> ExpenseCategory? {
+        let name = vendor.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        return expenses.last { item in
+            item.category != nil && item.vendor?.caseInsensitiveCompare(name) == .orderedSame
+        }?.category
+    }
+
     public var requiresExpenseFormat: Bool {
         expenses.contains(where: \.hasTracking) || historicalExpenses.contains(where: \.hasTracking)
     }
 
     func validateExpenses() throws {
         let all = expenses + historicalExpenses
+        let projectIDs = Set(projects.map(\.id))
         for item in all {
+            if let project = item.projectID, !projectIDs.contains(project) { throw InvoiceWorkspaceError.invalidProject }
             if let tax = item.includedGST {
                 var value = tax.amount, rounded = Decimal()
                 NSDecimalRound(&rounded, &value, 2, .plain)
@@ -161,7 +180,8 @@ public extension InvoiceWorkspace {
     @discardableResult
     mutating func recordExpense(amount: String, currency: String, date: Date, memo: String,
                                 category: ExpenseCategory?, cadence: ExpenseCadence?,
-                                receipt: ExpenseReceipt?, repeating previous: Expense? = nil, includedGST: Money? = nil) throws -> Expense {
+                                receipt: ExpenseReceipt?, repeating previous: Expense? = nil, includedGST: Money? = nil,
+                                vendor: String? = nil, projectID: UUID? = nil) throws -> Expense {
         let schedule: ExpenseSchedule?
         if let previous {
             guard snapshot.latestRecurringExpenses.contains(previous), let plan = previous.schedule,
@@ -173,7 +193,8 @@ public extension InvoiceWorkspace {
         let text = memo.trimmingCharacters(in: .whitespacesAndNewlines)
         let expense = try Expense(money: Money(exactText: amount, currency: currency), date: date,
                                   memo: text.isEmpty ? nil : text, category: category,
-                                  schedule: schedule, receiptID: receipt?.id, includedGST: includedGST)
+                                  schedule: schedule, receiptID: receipt?.id, includedGST: includedGST,
+                                  vendor: vendor, projectID: projectID)
         try save(companies: snapshot.companies, projects: snapshot.projects, invoices: snapshot.invoices,
                  expenses: snapshot.expenses + [expense], attachment: receipt)
         return expense

@@ -8,11 +8,24 @@ struct ExpenseEntry: Identifiable {
     var amount = ""
     var currency = "INR"
     var memo = ""
+    var vendor = ""
+    var projectID: UUID?
     var includedGST = ""
     var category: ExpenseCategory?
     var cadence: ExpenseCadence?
     var receipt: ExpenseReceipt?
     var date = Date.now
+
+    init(copying source: Expense) {
+        self.init()
+        amount = source.money.decimalText
+        currency = source.money.currency
+        vendor = source.vendor ?? ""
+        projectID = source.projectID
+        memo = source.memo ?? ""
+        category = source.category
+        includedGST = source.includedGST?.decimalText ?? ""
+    }
 
     init(previous: Expense? = nil, due: Date = .now) {
         self.previous = previous
@@ -21,6 +34,8 @@ struct ExpenseEntry: Identifiable {
             amount = previous.money.decimalText
             currency = previous.money.currency
             includedGST = previous.includedGST?.decimalText ?? ""
+            vendor = previous.vendor ?? ""
+            projectID = previous.projectID
             memo = previous.memo ?? ""
             category = previous.category
             cadence = previous.schedule?.cadence
@@ -36,6 +51,7 @@ struct ExpenseSection: View {
     let message: (any Error) -> String
     let save: (ExpenseEntry) throws -> Void
     var fiscalMonth = 4
+    var openRenewals: Binding<Bool>? = nil
     let addExpense: () -> Void
     @State private var entry: ExpenseEntry?
     @State private var search = ""
@@ -73,7 +89,7 @@ struct ExpenseSection: View {
             if let range, expense.date < range.start || expense.date >= range.end { return false }
             guard category.isEmpty || expense.categoryName == category else { return false }
             if query.isEmpty { return true }
-            let info = [expense.memo ?? "", expense.categoryName, expense.money.currency,
+            let info = [expense.vendor ?? "", expense.memo ?? "", expense.categoryName, expense.money.currency,
                         expense.money.decimalText, expense.money.amount.displayAmount, expense.date.accountingDate(calendar)].joined(separator: " ")
             return info.localizedCaseInsensitiveContains(query)
         }
@@ -137,8 +153,10 @@ struct ExpenseSection: View {
                         if split { Divider() }
                         ExpenseInspector(expense: chosen,
                                          receipt: snapshot.expenseReceipts.first { $0.id == chosen.receiptID },
+                                         project: snapshot.projects.first { $0.id == chosen.projectID }?.name,
                                          compact: !split, close: { selection = nil },
-                                         correct: { correct(.expense(chosen)) })
+                                         correct: { correct(.expense(chosen)) },
+                                         duplicate: { entry = ExpenseEntry(copying: chosen) })
                             .id(chosen.id)
                             .frame(width: split ? min(330, max(248, proxy.size.width * 0.27)) : nil)
                     }
@@ -146,6 +164,12 @@ struct ExpenseSection: View {
             }
             .padding(.horizontal, 20).padding(.top, 12)
             .background(Color(nsColor: .textBackgroundColor))
+        }
+        .onChange(of: openRenewals?.wrappedValue, initial: true) {
+            if openRenewals?.wrappedValue == true {
+                schedules = true
+                openRenewals?.wrappedValue = false
+            }
         }
         .onChange(of: matching, initial: true) { previous, current in
             if previous != nil && current == nil { reset() }
@@ -164,7 +188,7 @@ struct ExpenseSection: View {
             }
         }
         .sheet(item: $entry) { item in
-            ExpenseEditor(entry: item, snapshot: snapshot, upgrade: !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat, message: message) { value in
+            ExpenseEditor(entry: item, snapshot: snapshot, upgrade: snapshot.storageVersion < 4, message: message) { value in
                 try save(value)
                 entry = nil
             }
@@ -332,6 +356,7 @@ struct ExpenseEditor: View {
     let save: (ExpenseEntry) throws -> Void
     @State private var failure: String?
     @State private var discarding = false
+    @State private var more = false
     @State private var scanning: ExpenseReceipt?
     @State private var duplicate: LedgerSnapshot.DuplicateExpense?
     @State private var confirmingDuplicate = false
@@ -352,30 +377,51 @@ struct ExpenseEditor: View {
                 Section("Expense details") {
                     TextField("Expense amount", text: $entry.amount).monospacedDigit()
                     TextField("Expense currency code", text: $entry.currency)
-                    if entry.currency.uppercased() == "INR" || !entry.includedGST.isEmpty {
-                        TextField("GST included in total (optional INR)", text: $entry.includedGST).monospacedDigit()
-                    }
                     TextField("Expense note (optional)", text: $entry.memo)
                     CategoryPicker(category: $entry.category)
-                    if entry.category == nil, let suggested = ReceiptSuggestions.category(for: entry.memo) {
+                    if entry.category == nil, let suggested = snapshot.suggestedCategory(vendor: entry.vendor) ?? ReceiptSuggestions.category(for: entry.memo) {
                         Button("Use suggested category · " + suggested.rawValue) { entry.category = suggested }
                             .buttonStyle(.studioLink)
                     }
                     DatePicker("Expense date", selection: $entry.date, displayedComponents: .date)
-                    if let previous = entry.previous {
-                        Text("Review the actual charge and included GST. Changing its date leaves the original schedule in place. The previous receipt is not copied.")
-                        if let due = previous.schedule?.nextDate(in: calendar) {
-                            LabeledContent("Scheduled date", value: due.accountingDate(calendar))
+                }
+                Section {
+                    DisclosureGroup("More details", isExpanded: $more) {
+                        ExpenseAttribution(vendor: $entry.vendor, project: $entry.projectID, snapshot: snapshot)
+                        if entry.currency.uppercased() == "INR" || !entry.includedGST.isEmpty {
+                            TextField("GST included in total (optional INR)", text: $entry.includedGST).monospacedDigit()
                         }
-                    } else {
-                        Picker("Repeat", selection: $entry.cadence) {
-                            Text("Once").tag(nil as ExpenseCadence?)
-                            ForEach(ExpenseCadence.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                        if let previous = entry.previous {
+                            Text("Review the actual charge and included GST. Changing its date leaves the original schedule in place. The previous receipt is not copied.")
+                            if let due = previous.schedule?.nextDate(in: calendar) {
+                                LabeledContent("Scheduled date", value: due.accountingDate(calendar))
+                            }
+                        } else {
+                            Picker("Repeat", selection: $entry.cadence) {
+                                Text("Once").tag(nil as ExpenseCadence?)
+                                ForEach(ExpenseCadence.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                            }
+                        }
+                        if entry.cadence != nil {
+                            Text("Each later expense requires confirmation.").foregroundStyle(.secondary)
                         }
                     }
-                    if entry.cadence != nil {
-                        Text("Each later expense requires confirmation.").foregroundStyle(.secondary)
+                    if !more {
+                        if !entry.vendor.isEmpty { LabeledContent("Vendor", value: entry.vendor) }
+                        if let name = snapshot.projects.first(where: { $0.id == entry.projectID })?.name {
+                            LabeledContent("Project", value: name)
+                        }
+                        if !entry.includedGST.isEmpty { LabeledContent("Included GST", value: entry.includedGST) }
+                        if let cadence = entry.cadence { LabeledContent("Repeat", value: cadence.label) }
                     }
+                }
+                if snapshot.storageVersion < 8 && (entry.projectID != nil || !entry.vendor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    Text("Saving vendor or project details requires format 8. Keep a backup for older builds.")
+                } else if !entry.includedGST.isEmpty {
+                    Text(snapshot.storageVersion >= 5 ? "Included GST is recorded for review only." :
+                         "Included GST is recorded for review only. Saving requires format 5. Keep a backup for older builds.")
+                } else if upgrade && snapshot.storageVersion < 8 && (entry.category != nil || entry.receipt != nil || entry.cadence != nil) {
+                    Text("Saving upgrades this ledger to format 4. Make a private backup first if you need an older build.")
                 }
                 Section("Attachment") {
                     ExpenseReceiptControl(file: $entry.receipt)
@@ -383,16 +429,10 @@ struct ExpenseEditor: View {
                         Button("Read receipt on this Mac…") { scanning = receipt }.buttonStyle(.studioSecondary)
                     }
                 }
-                if !entry.includedGST.isEmpty {
-                    Text(snapshot.requiresFormat6 || snapshot.requiresGSTFormat ? "Included GST is recorded for review only." :
-                         "Included GST is recorded for review only. Saving requires format 5. Keep a backup for older builds.")
-                } else if upgrade && (entry.category != nil || entry.receipt != nil || entry.cadence != nil) {
-                    Text("Saving upgrades this ledger to format 4. Make a private backup first if you need an older build.")
-                }
             }.studioForm()
             HStack {
                 Button("Cancel") {
-                    if !entry.amount.isEmpty || !entry.includedGST.isEmpty || !entry.memo.isEmpty || entry.receipt != nil { discarding = true }
+                    if !entry.vendor.isEmpty || entry.projectID != nil || !entry.amount.isEmpty || !entry.includedGST.isEmpty || !entry.memo.isEmpty || entry.receipt != nil || entry.category != nil || entry.cadence != nil { discarding = true }
                     else { dismiss() }
                 }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
                     .confirmationDialog("Discard this entry?", isPresented: $discarding) {
@@ -420,9 +460,27 @@ struct ExpenseEditor: View {
         }
         .studioSurface()
         .frame(minWidth: 510, idealWidth: 570, minHeight: 440, idealHeight: 630)
+        .onAppear { if entry.previous != nil || !entry.includedGST.isEmpty || entry.cadence != nil { more = true } }
         .interactiveDismissDisabled()
         .sheet(item: $scanning) { receipt in ExpenseScanReview(receipt: receipt, entry: $entry) }
         .alert("Could not record expense", isPresented: Binding(get: { failure != nil },
                set: { if !$0 { failure = nil } })) { Button("OK") { failure = nil } } message: { Text(failure ?? "") }
+    }
+}
+
+struct ExpenseAttribution: View {
+    @Binding var vendor: String
+    @Binding var project: UUID?
+    let snapshot: LedgerSnapshot
+
+    var body: some View {
+        let names = Dictionary(uniqueKeysWithValues: snapshot.companies.map { ($0.id, $0.name) })
+        TextField("Vendor", text: $vendor)
+        Picker("Client and project", selection: $project) {
+            Text("Unassigned").tag(nil as UUID?)
+            ForEach(snapshot.projects) { item in
+                Text((names[item.companyID] ?? "Client") + " · " + item.name).tag(Optional(item.id))
+            }
+        }
     }
 }

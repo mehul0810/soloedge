@@ -3,9 +3,9 @@ import Foundation
 import LedgerCore
 import SwiftUI
 
-enum WorkspacePage: String, Hashable, CaseIterable {
+enum WorkspacePage: String, Hashable, CaseIterable, Sendable {
     case overview = "Overview", clients = "Clients", projects = "Projects", invoices = "Invoices"
-    case retainers = "Retainers", payments = "Payments", payouts = "Payouts", expenses = "Expenses"
+    case retainers = "Retainers", expenses = "Expenses"
     case reports = "Reports", corrections = "Activity History", transfers = "Import & Backup"
 
     var symbol: String {
@@ -14,8 +14,6 @@ enum WorkspacePage: String, Hashable, CaseIterable {
         case .clients: "person.2"
         case .projects: "square.3.layers.3d"
         case .invoices: "doc.text"
-        case .payments: "banknote"
-        case .payouts: "building.columns"
         case .expenses: "creditcard"
         case .retainers: "repeat"
         case .corrections: "clock.arrow.circlepath"
@@ -123,7 +121,7 @@ struct ReceiptHistory: View {
                     LabeledContent("Net", value: fee.currency + " " + receipt.net.displayAmount).monospacedDigit().fontWeight(.semibold)
                 }
                 if let payout = payouts[receipt.reference] {
-                    Text("Reverse payout \(payout) in Payouts before changing this payment.").textSelection(.enabled)
+                    Text("Reverse payout \(payout) in Activity History before changing this payment.").textSelection(.enabled)
                 } else {
                     Button("Correct or Reverse Payment…") { correct(.receipt(receipt)) }.buttonStyle(.studioLink)
                 }
@@ -133,13 +131,14 @@ struct ReceiptHistory: View {
 }
 
 struct RecordSearch: View {
-    struct Result {
+    struct Result: Sendable {
         let page: WorkspacePage
         let title: String
         var company: UUID?
         var project: UUID?
         var invoice: UUID?
-        var transaction: TransactionReference?
+        var receipt: TransactionReference?
+        var payout: TransactionReference?
         var expense: UUID?
         var keywords = ""
         var context = ""
@@ -153,14 +152,27 @@ struct RecordSearch: View {
     let snapshot: LedgerSnapshot
     let select: (Result) -> Void
 
-    private var results: [Result] {
+    @State private var loading = true
+    @State private var scope: WorkspacePage?
+    private struct Search: Equatable {
+        let query: String
+        let scope: WorkspacePage?
+        let loading: Bool
+    }
+
+    nonisolated private static func results(_ snapshot: LedgerSnapshot) -> [Result] {
         let clients = Dictionary(uniqueKeysWithValues: snapshot.companies.map { ($0.id, $0.name) })
         let projects = Dictionary(uniqueKeysWithValues: snapshot.projects.map { ($0.id, $0) })
         let invoices = Dictionary(uniqueKeysWithValues: snapshot.invoices.map { ($0.id, $0) })
-        var rows = snapshot.companies.map { Result(page: .clients, title: $0.name, company: $0.id) }
+        var rows = snapshot.companies.map { client in
+            let info = client.details
+            let terms = [info?.email, info?.contactName, info?.phone, info?.gstin, info?.country]
+            return Result(page: .clients, title: client.name, company: client.id,
+                          keywords: terms.compactMap { $0 }.joined(separator: " "), context: info?.contactName ?? "")
+        }
         for p in snapshot.projects {
             rows.append(Result(page: .projects, title: "\(clients[p.companyID] ?? "") · \(p.name)",
-                               company: p.companyID, project: p.id))
+                               company: p.companyID, project: p.id, keywords: p.details?.reference ?? ""))
         }
         for i in snapshot.invoices.reversed() {
             guard let project = projects[i.projectID]?.name else { continue }
@@ -177,14 +189,14 @@ struct RecordSearch: View {
                            invoice?.number ?? String(r.invoiceID.uuidString.prefix(8))]
                 .compactMap { $0 }.joined(separator: " · ")
             let keywords = [r.reference.source.account, r.invoiceID.uuidString, invoice?.details?.billTo ?? ""]
-            rows.append(Result(page: .payments, title: "\(r.reference.source.platform) · \(r.reference.externalID) · \(r.gross.currency) \(r.gross.decimalText)",
-                               transaction: r.reference, keywords: keywords.joined(separator: " "), context: context))
+            rows.append(Result(page: .corrections, title: "Payment · \(r.reference.source.platform) · \(r.reference.externalID) · \(r.gross.currency) \(r.gross.decimalText)",
+                               receipt: r.reference, keywords: "Payments " + keywords.joined(separator: " "), context: context))
         }
         for e in snapshot.expenses {
-            rows.append(Result(page: .expenses, title: "\(e.memo ?? e.categoryName) · \(e.money.currency) \(e.money.decimalText)", expense: e.id, keywords: e.categoryName))
+            rows.append(Result(page: .expenses, title: "\(e.memo ?? e.categoryName) · \(e.money.currency) \(e.money.decimalText)", expense: e.id, keywords: e.categoryName, context: e.vendor ?? ""))
         }
         for p in snapshot.payouts {
-            rows.append(Result(page: .payouts, title: "\(p.reference.source.platform) · \(p.reference.externalID) · \(p.bankAmount.currency) \(p.bankAmount.decimalText)", transaction: p.reference))
+            rows.append(Result(page: .corrections, title: "Payout · \(p.reference.source.platform) · \(p.reference.externalID) · \(p.bankAmount.currency) \(p.bankAmount.decimalText)", payout: p.reference, keywords: "Payouts"))
         }
         for r in snapshot.retainers {
             guard let id = r.projectID, let project = projects[id] else { continue }
@@ -201,10 +213,24 @@ struct RecordSearch: View {
     private func filter(_ text: String) {
         query = text
         selected = 0
-        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        matches = term.isEmpty ? index : index.filter { row in
-            row.keywords.localizedCaseInsensitiveContains(term)
+        matches = []
+    }
+
+    private func search(_ request: Search) async {
+        guard !request.loading else { return }
+        let term = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty { try? await Task.sleep(for: .milliseconds(110)) }
+        guard !Task.isCancelled else { return }
+        let work = Task.detached(priority: .userInitiated) { [index] in
+            index.filter { row in
+                !Task.isCancelled && (request.scope == nil || row.page == request.scope)
+                    && (term.isEmpty || row.keywords.localizedCaseInsensitiveContains(term))
+            }
         }
+        let rows = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled else { return }
+        matches = rows
+        selected = 0
     }
 
     var body: some View {
@@ -218,6 +244,12 @@ struct RecordSearch: View {
                 })
                 Button("Close") { dismiss() }.buttonStyle(.studioSecondary).keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 20).padding(.vertical, 14)
+            Picker("Search in", selection: $scope) {
+                Text("All records").tag(nil as WorkspacePage?)
+                ForEach([WorkspacePage.clients, .projects, .invoices, .expenses, .retainers, .corrections], id: \.self) {
+                    Text($0.rawValue).tag(Optional($0))
+                }
+            }.onChange(of: scope) { filter(query) }.padding(.horizontal, 20).padding(.bottom, 10)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
@@ -231,7 +263,7 @@ struct RecordSearch: View {
                 .onChange(of: selected) { proxy.scrollTo(selected) }
                 .onChange(of: query) { if !matches.isEmpty { proxy.scrollTo(0, anchor: .top) } }
                 .overlay {
-                    if index.isEmpty {
+                    if loading { ProgressView("Preparing search…") } else if index.isEmpty {
                         ContentUnavailableView("No records yet", systemImage: "tray",
                                                description: Text("Add a client or record an expense to get started."))
                     } else if matches.isEmpty {
@@ -248,9 +280,16 @@ struct RecordSearch: View {
             }.font(.callout).foregroundStyle(.secondary).studioFooter()
         }
         .frame(width: 640, height: 490).studioSurface()
-        .onAppear {
-            index = results
-            filter(query)
+        .task(id: snapshot.revision) {
+            loading = true
+            matches = []
+            let rows = await Task.detached(priority: .userInitiated) { [snapshot] in Self.results(snapshot) }.value
+            guard !Task.isCancelled else { return }
+            index = rows
+            loading = false
+        }
+        .task(id: Search(query: query, scope: scope, loading: loading)) {
+            await search(Search(query: query, scope: scope, loading: loading))
         }
     }
 

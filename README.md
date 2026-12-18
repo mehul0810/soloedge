@@ -4,6 +4,18 @@ A Swift reporting core for an Apple Silicon Mac invoicing app. This prototype
 calculates invoice balances, reconciles platform receipts with bank deposits and
 reports monthly recurring revenue (MRR). It is not a finished app.
 
+## Everyday workflows in 0.10.0
+
+- Start with **Overview → New**. New Invoice (⌘N) can add missing clients and projects without leaving the workflow. Saving a client or project commits it separately even if you later cancel the invoice.
+- Press ⇧⌘C for a client or ⇧⌘P for a project. Enter a currency with hourly rates or budgets. Project defaults take priority over client defaults on new drafts. Verify billing information and GST before issuing. Changing directory records leaves saved invoices intact.
+- Choose a previous service from the same project and currency to reuse its description and pricing. Review quantities and dates before saving. Use Space for the selected invoice preview or attached receipt and ⌘D to duplicate a record in its inspector.
+- Use ⇧⌘E for a quick expense. Expand **More details** to link a project, specify a vendor or set a repeat schedule. Drop one local receipt on the drop area or choose **Paste image**. Check suggested categories before recording.
+- Select a financial metric on Overview to inspect its records. Collected uses gross receipts. Net cash includes direct receipts after fees, platform deposits and expenses. Project billed less expenses excludes unassigned costs and does not measure profit after all costs.
+- Use the eye control to hide the main workspace temporarily. Other windows, files and exports remain visible. This control does not lock the app.
+- Use ⌘F for scoped record searches and ⌘K for commands. **File → Import & Backup** and Settings → Data management open the active workspace’s import and recovery tools.
+
+See the [invoice search measurements](Verification/Phase10Performance.md) for benchmark scope and limitations.
+
 ## Payment imports in 0.9.0
 
 Open **Import & Backup → Match Platform Payments** to map statement columns, select paid statuses and review open invoice balances. WooCommerce and Freemius accept local CSV and JSON reports. PayPal, Stripe and Razorpay now support multi-page reports. Wise keeps its existing import flow.
@@ -58,7 +70,7 @@ To run both standalone checks with the macOS 15 deployment target:
 set -e
 out=$(mktemp -d)
 for fixture in Smoke ReconciliationSmoke; do
-    xcrun swiftc -target arm64-apple-macosx15.0 -swift-version 6 -warnings-as-errors \
+    xcrun swiftc -package-name SoloLedgerPrototype -target arm64-apple-macosx15.0 -swift-version 6 -warnings-as-errors \
         Sources/LedgerCore/*.swift "Verification/$fixture.swift" -o "$out/$fixture"
     "$out/$fixture"
 done
@@ -72,7 +84,7 @@ For a synthetic benchmark of 1,000, 10,000 and 50,000 records, run
 
 ```sh
 out=$(mktemp -d)
-xcrun swiftc -O -whole-module-optimization -target arm64-apple-macosx15.0 \
+xcrun swiftc -package-name SoloLedgerPrototype -O -whole-module-optimization -target arm64-apple-macosx15.0 \
     -swift-version 6 -warnings-as-errors Sources/LedgerCore/*.swift \
     Verification/PerformanceSmoke.swift -o "$out/performance" && "$out/performance"
 ```
@@ -146,12 +158,11 @@ record payments or contact a bank. If no retainers are recorded, MRR is unavaila
 
 ### Navigate the workspace
 
-Expand **More** for additional pages. Use the **Go** menu or ⌘1 through ⌘9 for Overview, Clients,
-Projects, Invoices, Retainers, Payments, Payouts, Expenses and Reports.
+Use the **Go** menu or ⌘1 through ⌘5 for Overview, Clients,
+Projects, Invoices and Retainers. Use ⌘8 for Expenses and ⌘9 for Reports.
 Customize the toolbar from the View menu. Open Settings with ⌘, to check
 the accounting calendar. General offers Studio light, Dark and Follow system. The selection stays
-on this Mac across profiles. Temporary test sessions keep their own selection. Business & Tax keeps Save Changes
-below the form. Backup & Sync manages encrypted copies of all profiles.
+on this Mac across profiles. Temporary test sessions keep their own selection. Business profile, Invoicing and Taxes share a Save Changes button. Backup & Sync manages encrypted copies of all profiles.
 In Reports, move by one month, quarter or year
 using the previous and next controls.
 
@@ -217,7 +228,7 @@ at least format 3. Earlier builds cannot read an upgraded ledger.
 
 ### Correct a saved record
 
-Expand the record in **Payments**, **Payouts**, **Expenses** or
+Expand the record in **Activity History**, **Expenses** or
 **Retainers** and choose **Correct or Reverse**. Adjust the fields or choose
 **Reverse entry**, enter a reason, and review the change. A correction restates
 the affected periods, including historical reports. Reversal removes the
@@ -268,7 +279,7 @@ in the invoice currency, and unique reference. Use the same platform name and
 account label for receipts to be bundled together. These are local labels,
 independent of the optional API connections in **Import & Backup**.
 
-In **Payouts**, select unsettled receipts from one platform account and
+In **Activity History**, select unsettled receipts from one platform account and
 currency. Enter the payout reference, deposit date, and the actual amount and
 currency received at the bank. A payout can settle multiple whole receipts.
 Compare gross receipts, fees and expected net before **Review Payout**.
@@ -286,7 +297,7 @@ the smoke fixture as two separate processes using a new temporary folder:
 
 ```sh
 out=$(mktemp -d)
-xcrun swiftc -target arm64-apple-macosx15.0 -swift-version 6 -warnings-as-errors \
+xcrun swiftc -package-name SoloLedgerPrototype -target arm64-apple-macosx15.0 -swift-version 6 -warnings-as-errors \
     Sources/LedgerCore/*.swift Verification/WorkspaceSmoke.swift -o "$out/WorkspaceSmoke"
 "$out/WorkspaceSmoke" create "$out/fixture.soloedge.json"
 "$out/WorkspaceSmoke" reopen "$out/fixture.soloedge.json"
@@ -367,7 +378,7 @@ automatically while a profile is open after you configure **Settings → Backup
 
 ### File compatibility and rollback
 
-Ledgers without expense tracking, billing details or corrections use format 1 for single totals
+Ledgers without directory details, expense tracking, billing details or corrections use format 1 for single totals
 and format 2 for itemized invoices. Opening a ledger or previewing a backup
 does not rewrite it. Early format-1 ledgers with line items remain readable.
 Their next explicit save or backup uses at least format 2.
@@ -376,12 +387,26 @@ Billing details, invoice numbers and correction history require format 3.
 The first save with a category, repeat schedule or attached receipt uses
 format 4. GST documents, GST recorded on expenses and embedded invoice logos
 require format 5. Saving calculated lines, Navy or Graphite templates, or a recurring
-invoice occurrence requires format 6. Corrections retain that history. The per-ledger limit remains
+invoice occurrence requires format 6. Corrections retain that history.
+
+In **Clients** or **Projects**, use **New client**, **New project** or **Edit details**.
+Client contacts, email addresses, phone numbers and billing addresses are optional.
+Projects can have a reference, scope and notes. Saving any of these details requires
+format 7. They stay in the profile ledger and its backups, including plaintext copies.
+They do not change invoice content. Name-only entries need no upgrade.
+
+The per-ledger limit remains
 32 MiB. The combined encrypted vault is limited to 256 MiB.
 Keep a separate pre-upgrade backup for rollback. Older builds refuse newer
 formats and cannot include changes made since that backup.
 
-All six formats use decimal strings for money, UUIDs and structured transaction
+Saving billing preferences, project status, dates or budget, client tax or classification
+fields, or a vendor or project on an expense uses format 8. These fields travel with
+ledger backups and may be present in correction history. Earlier versions cannot open
+format 8. Make a private backup before saving new fields. Unsaved entries stay in
+memory and do not survive quitting.
+
+All eight formats use decimal strings for money, UUIDs and structured transaction
 references for identity, and numeric dates measured in seconds since
 2001-01-01 00:00:00 UTC. Documents containing malformed records, unsupported
 versions, duplicate identities or invalid settlements are rejected. The

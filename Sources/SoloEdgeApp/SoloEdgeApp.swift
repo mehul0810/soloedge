@@ -24,6 +24,8 @@ struct SoloEdgeApp: App {
     @State private var business = BusinessProfile()
     @AppStorage("report.startMonth") private var fiscalMonth = 4
     @State private var demoMonth = 4
+    @State private var importRequest = 0
+    @State private var businessDraft: BusinessProfile?
     @State private var active: (LocalProfiles.Profile, LedgerLaunchLocation)?
     private let demo = CommandLine.arguments.count > 1
 
@@ -32,9 +34,11 @@ struct SoloEdgeApp: App {
             if let (profile, location) = active {
                 WorkspaceView(profile: profile, location: location, business: $business, switchProfile: {
                     ready = false
+                    businessDraft = nil
                     active = nil
                 }, appearance: appearance, zone: $zone, ready: $ready, fiscalMonth: demo ? $demoMonth : $fiscalMonth)
                 .id(profile)
+                .environment(\.importRequest, importRequest)
                 .environment(backups)
                 .task(id: ready) {
                     guard ready, !demo else { return }
@@ -55,36 +59,49 @@ struct SoloEdgeApp: App {
         .commands { WorkspaceCommands() }
 
         Settings {
-            TabView {
-                VStack(spacing: 0) {
-                    StudioSheetHeader(title: "General", subtitle: "Appearance, accounting dates and financial year")
-                    Form {
-                        Section("Workspace") {
-                            Picker("Appearance", selection: appearance) {
-                                Text("Studio light").tag(StudioAppearance.light)
-                                Text("Dark").tag(StudioAppearance.dark)
-                                Text("Follow system").tag(StudioAppearance.system)
-                            }.pickerStyle(.segmented).fixedSize()
-                            Text(demo ? "Applies to this session." : "Saved on this Mac across profiles.").font(.callout).foregroundStyle(.secondary)
-                        }
-                        AccountingSettings(zone: $zone, demo: demo)
-                        Section("Reports") {
-                            Picker("Financial year", selection: demo ? $demoMonth : $fiscalMonth) {
-                                Text("April to March").tag(4)
-                                Text("January to December").tag(1)
+            SettingsNavigation { pane in
+                if pane == .general {
+                    VStack(spacing: 0) {
+                        StudioSheetHeader(title: "General", subtitle: "Appearance, accounting dates and financial year")
+                        Form {
+                            Section("Workspace") {
+                                Picker("Appearance", selection: appearance) {
+                                    Text("Studio light").tag(StudioAppearance.light)
+                                    Text("Dark").tag(StudioAppearance.dark)
+                                    Text("Follow system").tag(StudioAppearance.system)
+                                }.pickerStyle(.segmented).fixedSize()
+                                Text(demo ? "Applies to this session." : "Saved on this Mac across profiles.").font(.callout).foregroundStyle(.secondary)
                             }
+                            AccountingSettings(zone: $zone, demo: demo)
+                            Section("Reports") {
+                                Picker("Financial year", selection: demo ? $demoMonth : $fiscalMonth) {
+                                    Text("April to March").tag(4)
+                                    Text("January to December").tag(1)
+                                }
+                            }
+                        }.studioForm()
+                    }
+                } else if pane == .about {
+                    VStack(spacing: 12) {
+                        StudioLogo()
+                        Text("SoloEdge").font(.title.bold())
+                        Text("Version " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development"))
+                    }
+                } else if let (profile, location) = active {
+                    if pane.isBusiness {
+                        BusinessSettings(pane: pane, draftCache: $businessDraft, profile: profile.title, directory: location.fileURL.deletingLastPathComponent(),
+                                         saved: $business)
+                    } else if pane == .backups {
+                        VaultSettings(controller: backups, root: profile.root(for: location), temporary: demo,
+                                      settings: .current(zone: zone, month: demo ? demoMonth : fiscalMonth, temporary: demo))
+                    } else {
+                        TransferLauncher(pane: pane) {
+                            importRequest += 1
+                            NSApp.windows.first { $0.identifier?.rawValue == "workspace" }?.makeKeyAndOrderFront(nil)
                         }
-                    }.studioForm()
-                }.tabItem { Label("General", systemImage: "gearshape") }.tag("general")
-                if let (profile, location) = active {
-                    BusinessSettings(profile: profile.title, directory: location.fileURL.deletingLastPathComponent(),
-                                     saved: $business)
-                        .tabItem { Label("Business & Tax", systemImage: "building.2") }.tag("business")
-                    VaultSettings(controller: backups, root: profile.root(for: location), temporary: demo,
-                                  settings: .current(zone: zone, month: demo ? demoMonth : fiscalMonth, temporary: demo))
-                        .tabItem { Label("Backup & Sync", systemImage: "externaldrive") }.tag("backup")
+                    }
                 }
-            }.id(active?.0).frame(width: 670, height: 580).disabled(!ready)
+            }.id(active?.0).frame(width: 865, height: 600).disabled(!ready)
                 .studioSurface()
                 .preferredColorScheme(appearance.wrappedValue.scheme)
         }
@@ -103,6 +120,12 @@ private struct WorkspaceView: View {
     @State private var page = WorkspacePage.overview
     @State private var searching = false
     @State private var palette = false
+    @Environment(\.importRequest) private var importRequest
+    @State private var setup: SetupRoute?
+    @State private var nextSetup: SetupRoute?
+    @State private var resumeInvoice = false
+    @State private var showRenewals = false
+    @State private var privateView = false
     @State private var recurring = false
     @State private var followUps = false
     @State private var paymentDrafts: [UUID: PaymentEntry] = [:]
@@ -133,10 +156,9 @@ private struct WorkspaceView: View {
     private var accounting: Calendar { AccountingCalendar.calendar(in: zone) }
     @State private var model: InvoiceWorkspace?
     private var demoMode: Bool { location.isDemo }
+    @Environment(\.colorScheme) private var workspaceScheme
     @State private var companyID: UUID?
     @State private var projectID: UUID?
-    @State private var companyName = ""
-    @State private var projectName = ""
     @State private var failure: String?
     @State private var recovery: RecoveryLibrary?
     @State private var recoveredURL: URL?
@@ -146,8 +168,9 @@ private struct WorkspaceView: View {
         Group {
             if let snapshot = model?.snapshot {
                 NavigationSplitView {
-                    StudioSidebar(page: $page, profile: profile.title, change: { confirmingSwitch = true },
-                                  settings: { openSettings() }, backupWarning: backups.failed ? backups.status : nil)
+                    StudioSidebar(page: $page, profile: privateView ? "Hidden" : profile.title, change: { confirmingSwitch = true },
+                                  settings: { openSettings() }, backupWarning: !privateView && backups.failed ? backups.status : nil)
+                        .disabled(privateView)
                         .navigationSplitViewColumnWidth(min: 200, ideal: 222, max: 285)
                 } detail: {
                     VStack(spacing: 0) {
@@ -164,7 +187,13 @@ private struct WorkspaceView: View {
                         if page == .overview {
                             OverviewView(snapshot: snapshot, navigate: navigate,
                                          anchor: $month, selection: $currency, openRecord: openRecord,
-                                         fiscalMonth: fiscalMonth, createInvoice: { startInvoice(snapshot) }) { due, end, code in
+                                         fiscalMonth: fiscalMonth, actions: actions(snapshot), business: business,
+                                         createProjectInvoice: { beginProject(snapshot, goal: .invoice) },
+                                         drafts: {
+                                             record = nil
+                                             invoiceFilter = InvoiceFilter(status: .draft)
+                                             page = .invoices
+                                         }, renewals: { navigate(.expenses); showRenewals = true }) { due, end, code in
                                 invoiceFilter = InvoiceFilter(cutoff: .init(due: due, end: end, currency: code))
                                 record = nil
                                 page = .invoices
@@ -172,8 +201,7 @@ private struct WorkspaceView: View {
                         } else if page == .clients || page == .projects {
                             DirectoryWorkspace(snapshot: snapshot, isClient: page == .clients,
                                 company: $companyID, project: $projectID,
-                                name: page == .clients ? $companyName : $projectName,
-                                add: page == .clients ? addCompany : addProject,
+                                save: saveDirectory,
                                 showProjects: { navigate(page == .clients ? .projects : .clients) },
                                 showInvoices: {
                                     invoiceFilter = InvoiceFilter(project: projectID)
@@ -189,7 +217,7 @@ private struct WorkspaceView: View {
                                 content(snapshot)
                             }
                         } else {
-                            if record?.transaction != nil || record?.expense != nil {
+                            if record?.receipt != nil || record?.payout != nil || record?.expense != nil {
                                 HStack {
                                     Text("Showing one matching record").foregroundStyle(.secondary)
                                     Spacer()
@@ -207,9 +235,28 @@ private struct WorkspaceView: View {
                         }
                     }
                     .studioSurface()
+                    .opacity(privateView ? 0 : 1)
+                    .accessibilityHidden(privateView)
+                    .disabled(privateView)
+                    .overlay {
+                        if privateView {
+                            VStack(spacing: 12) {
+                                Image(systemName: "eye.slash").font(.largeTitle)
+                                Text("Workspace hidden").font(.title2.bold())
+                                Button("Show workspace") { privateView = false }.buttonStyle(.studioPrimary)
+                            }
+                        }
+                    }
                     .navigationTitle("")
+                    .toolbarBackground(Color.studioChrome(appearance.scheme ?? workspaceScheme), for: .windowToolbar)
+                    .toolbarBackground(.visible, for: .windowToolbar)
                     .toolbar(id: "workspace") {
-                        WorkspaceToolbar(actions: actions(snapshot), page: page)
+                        WorkspaceToolbar(actions: actions(snapshot), page: page, hidden: privateView)
+                        ToolbarItem(id: "privacy") {
+                            Button(privateView ? "Show workspace" : "Hide workspace",
+                                   systemImage: privateView ? "eye" : "eye.slash") { privateView.toggle() }
+                                .help(privateView ? "Show workspace" : "Hide workspace details for screen sharing")
+                        }
                         ToolbarItem(id: "appearance") {
                             Menu {
                                 Picker("Appearance", selection: $appearance) {
@@ -221,7 +268,7 @@ private struct WorkspaceView: View {
                             .help("Change appearance")
                         }
                     }
-                    .focusedSceneValue(\.workspaceActions, draft == nil && correction == nil && quickExpense == nil && !searching && !palette && !recurring && !followUps ? actions(snapshot) : nil)
+                    .focusedSceneValue(\.workspaceActions, !privateView && setup == nil && draft == nil && correction == nil && quickExpense == nil && !searching && !palette && !recurring && !followUps ? actions(snapshot) : nil)
                 }
                 .preferredColorScheme(appearance.scheme)
                 .tint(appearance == .light ? InvoiceStudio.cobalt : Color.accentColor)
@@ -229,7 +276,7 @@ private struct WorkspaceView: View {
                 .onChange(of: page) {
                     if record?.page != page { record = nil }
                     if page != .invoices { invoiceFilter = InvoiceFilter() }
-                    else if focusedInvoice == nil && invoiceFilter.cutoff == nil && invoiceFilter.project == nil {
+                    else if focusedInvoice == nil && invoiceFilter.cutoff == nil && invoiceFilter.project == nil && invoiceFilter.status == .all {
                         invoiceFilter.status = lastStatus
                     }
                 }
@@ -240,6 +287,10 @@ private struct WorkspaceView: View {
                     }
                 }
                 .frame(minWidth: 800, minHeight: 530)
+                .onChange(of: importRequest) { navigate(.transfers) }
+                .sheet(item: $setup, onDismiss: finishSetup) { route in
+                    setupView(route, snapshot)
+                }
                 .sheet(isPresented: $palette) { CommandPalette(actions: actions(snapshot)) }
                 .sheet(isPresented: $followUps) { FollowUpSheet(snapshot: snapshot) }
                 .sheet(isPresented: $recurring) {
@@ -263,7 +314,7 @@ private struct WorkspaceView: View {
                     }, message: message)
                 }
                 .sheet(item: $quickExpense) { item in
-                    ExpenseEditor(entry: item, snapshot: snapshot, upgrade: !snapshot.requiresFormat6 && !snapshot.requiresGSTFormat && !snapshot.requiresExpenseFormat, message: message) { value in
+                    ExpenseEditor(entry: item, snapshot: snapshot, upgrade: snapshot.storageVersion < 4, message: message) { value in
                         try saveExpense(value)
                         quickExpense = nil
                     }
@@ -314,7 +365,9 @@ private struct WorkspaceView: View {
 
     private func actions(_ snapshot: LedgerSnapshot) -> WorkspaceActions {
         WorkspaceActions(newInvoice: { startInvoice(snapshot) },
-                         newExpense: { quickExpense = ExpenseEntry() },
+                         newExpense: startExpense,
+                         newClient: { setup = .client(.client) },
+                         newProject: { beginProject(snapshot) },
                          search: { searching = true }, palette: { palette = true },
                          recurring: { recurring = true }, followUps: { followUps = true }, navigate: navigate)
     }
@@ -333,14 +386,61 @@ private struct WorkspaceView: View {
         page = destination
     }
 
+    private func beginProject(_ snapshot: LedgerSnapshot, goal: SetupGoal = .project) {
+        setup = snapshot.companies.isEmpty ? .client(goal) : .choose(goal)
+    }
+
+    private func finishSetup() {
+        if let next = nextSetup {
+            nextSetup = nil
+            setup = next
+        } else if resumeInvoice {
+            resumeInvoice = false
+            draftProject = projectID
+            draft = DraftRequest()
+        }
+    }
+
+    @ViewBuilder private func setupView(_ route: SetupRoute, _ snapshot: LedgerSnapshot) -> some View {
+        switch route {
+        case .choose(let goal):
+            ClientChooser(snapshot: snapshot, selected: companyID) { id in
+                nextSetup = id.map { .project($0, goal) } ?? .client(goal)
+                setup = nil
+            }
+        case .client(let goal):
+            DirectoryEditor(draft: DirectoryDraft(parent: nil), snapshot: snapshot) { value in
+                try saveDirectory(value)
+                if goal == .client { navigate(.clients) }
+                else if let companyID { nextSetup = .project(companyID, goal) }
+            }
+        case let .project(parent, goal):
+            DirectoryEditor(draft: DirectoryDraft(parent: parent), snapshot: snapshot) { value in
+                try saveDirectory(value)
+                companyID = parent
+                if goal == .invoice { resumeInvoice = true }
+                else { navigate(.projects) }
+            }
+        }
+    }
+
     private func startInvoice(_ snapshot: LedgerSnapshot) {
-        let available = snapshot.projects.filter { companyID == nil || $0.companyID == companyID }
+        let archived = Set(snapshot.companies.filter { $0.details?.archived == true }.map(\.id))
+        let eligible = snapshot.projects.filter { !archived.contains($0.companyID) && $0.details?.status != "Completed" }
+        let contextual = page == .clients || page == .projects
+        let available = eligible.filter { !contextual || companyID == nil || $0.companyID == companyID }
         guard let project = available.first(where: { $0.id == projectID }) ?? available.first else {
-            navigate(snapshot.companies.isEmpty ? .clients : .projects)
+            beginProject(snapshot, goal: .invoice)
             return
         }
         draftProject = project.id
         draft = DraftRequest()
+    }
+
+    private func startExpense() {
+        var entry = ExpenseEntry()
+        entry.currency = business.currency
+        quickExpense = entry
     }
 
     private func saveExpense(_ item: ExpenseEntry) throws {
@@ -348,7 +448,8 @@ private struct WorkspaceView: View {
         try model?.recordExpense(amount: item.amount, currency: item.currency, date: item.date, memo: item.memo,
                                  category: item.category, cadence: item.cadence, receipt: item.receipt,
                                  repeating: item.previous, includedGST: item.includedGST.isEmpty ? nil :
-                                     Money(exactText: item.includedGST, currency: "INR"))
+                                     Money(exactText: item.includedGST, currency: "INR"),
+                                 vendor: item.vendor, projectID: item.projectID)
         if page == .expenses { record = nil }
     }
 
@@ -373,16 +474,6 @@ private struct WorkspaceView: View {
     @ViewBuilder
     private func workspaceHeading(_ snapshot: LedgerSnapshot) -> some View {
         switch page {
-        case .payments:
-            StudioHeader(title: page.rawValue, subtitle: snapshot.receipts.count == 1 ? "1 recorded payment" : snapshot.receipts.count.formatted() + " recorded payments") {
-                Button("Import payments…") { page = .transfers }.buttonStyle(.studioSecondary)
-                Button("Record payment") { page = .invoices }
-                    .buttonStyle(.studioPrimary).help("Select an invoice to record a payment")
-            }
-        case .payouts:
-            StudioHeader(title: page.rawValue, subtitle: "Match platform receipts to bank deposits") {
-                Button("View payments") { page = .payments }.buttonStyle(.studioPrimary)
-            }
         case .retainers:
             StudioHeader(title: page.rawValue, subtitle: "Recurring terms and renewals") {
                 Button("View projects") { page = .projects }.buttonStyle(.studioSecondary)
@@ -427,7 +518,7 @@ private struct WorkspaceView: View {
                 RetainerSection(correct: reviewCorrection, apply: { change in
                     guard model != nil else { throw BillingError.invalidCorrection }
                     try model?.applyRetainerChange(change)
-                }, upgrade: !snapshot.requiresBillingFormat, retainers: snapshot.retainers.filter { $0.projectID == projectID }) {
+                }, upgrade: snapshot.storageVersion < 3, retainers: snapshot.retainers.filter { $0.projectID == projectID }) {
                     amount, currency, term, start, end in
                     do {
                         try model?.addRetainer(projectID: projectID, amountPerTerm: amount, currency: currency,
@@ -440,24 +531,10 @@ private struct WorkspaceView: View {
                 }
                 .id(projectID)
             }
-        case .payments:
-            ReceiptHistory(correct: reviewCorrection, snapshot: snapshot, selection: record?.transaction)
-        case .payouts:
-            PlatformSettlementSection(correct: reviewCorrection, snapshot: snapshot, matching: record?.transaction) { source, reference, receipts, amount, currency, date in
-                do {
-                    try model?.recordPlatformSettlement(source: source, reference: reference,
-                                                       receiptReferences: receipts, bankAmount: amount,
-                                                       bankCurrency: currency, depositedAt: date)
-                    return true
-                } catch {
-                    present(error)
-                    return false
-                }
-            }
         case .expenses:
             ExpenseSection(correct: reviewCorrection, snapshot: snapshot, matching: record?.expense,
                            message: message, save: saveExpense, fiscalMonth: fiscalMonth,
-                           addExpense: { quickExpense = ExpenseEntry() })
+                           openRenewals: $showRenewals, addExpense: startExpense)
         case .reports:
             BusinessReportSection(snapshot: snapshot, anchorDate: $month, fiscalMonth: $fiscalMonth)
         case .transfers:
@@ -487,13 +564,34 @@ private struct WorkspaceView: View {
                 Text("Open an invoice, payment, payout, expense or retainer to correct it. Changes update the original reporting periods. Reversed references stay reserved.")
                     .foregroundStyle(.secondary)
             }
+            if record?.payout == nil, !snapshot.receipts.isEmpty {
+                ReceiptHistory(correct: reviewCorrection, snapshot: snapshot, selection: record?.receipt)
+            }
+            if record?.receipt == nil, !snapshot.payouts.isEmpty || snapshot.receipts.contains(where: { $0.reference.source.kind == .intermediary && $0.net > 0 }) {
+                PlatformSettlementSection(correct: reviewCorrection, snapshot: snapshot, matching: record?.payout) { source, reference, receipts, amount, currency, date in
+                    do {
+                        try model?.recordPlatformSettlement(source: source, reference: reference,
+                                                           receiptReferences: receipts, bankAmount: amount,
+                                                           bankCurrency: currency, depositedAt: date)
+                        return true
+                    } catch {
+                        present(error)
+                        return false
+                    }
+                }
+            }
             CorrectionHistory(corrections: snapshot.corrections, attachments: snapshot.expenseReceipts)
         }
     }
 
     private func draftEditor(_ snapshot: LedgerSnapshot, projectID: UUID, request: DraftRequest) -> some View {
         InvoiceDraftSection(snapshot: snapshot, projectID: projectID, original: request.original,
-                            editing: request.editing, proposedCycle: request.cycle, defaults: business.invoiceDefaults) { invoice in
+                            editing: request.editing, proposedCycle: request.cycle, defaults: business.invoiceDefaults,
+                            saveDirectory: { value in
+                                try saveDirectory(value)
+                                guard let updated = model?.snapshot else { throw InvoiceWorkspaceError.invalidProject }
+                                return updated
+                            }) { invoice in
             guard let details = invoice.details,
                   let saved = try model?.writeDraft(projectID: invoice.projectID, editing: request.editing ? invoice.id : nil,
                                                     total: invoice.total, lines: invoice.lines, issued: invoice.issued,
@@ -581,8 +679,6 @@ private struct WorkspaceView: View {
             recoveredURL = url
             invoiceFilter = InvoiceFilter()
             draftProject = nil
-            companyName = ""
-            projectName = ""
             currency = ""
             record = nil
             companyID = copy.snapshot.companies.first?.id
@@ -623,20 +719,24 @@ private struct WorkspaceView: View {
         }
     }
 
-    private func addCompany() {
-        do {
-            companyID = try model?.addCompany(name: companyName).id
-            projectID = nil
-            companyName = ""
-        } catch { present(error) }
-    }
-
-    private func addProject() {
-        guard let companyID else { return }
-        do {
-            projectID = try model?.addProject(name: projectName, companyID: companyID).id
-            projectName = ""
-        } catch { present(error) }
+    private func saveDirectory(_ draft: DirectoryDraft) throws {
+        guard model != nil else { throw InvoiceWorkspaceError.invalidProject }
+        if let parent = draft.parent {
+            let details = draft.projectDetails
+            if let id = draft.existing {
+                try model?.updateProjectDetails(id: id, details: details)
+            } else {
+                projectID = try model?.addProject(name: draft.name, companyID: parent, details: details).id
+            }
+        } else {
+            let details = draft.clientDetails
+            if let id = draft.existing {
+                try model?.updateCompanyDetails(id: id, details: details)
+            } else {
+                companyID = try model?.addCompany(name: draft.name, details: details).id
+                projectID = nil
+            }
+        }
     }
 
     private func exportInvoice(_ invoice: Invoice, from snapshot: LedgerSnapshot, final: Bool = false) {
@@ -674,8 +774,8 @@ private struct WorkspaceView: View {
         case BillingError.duplicateNumber: "This invoice number is already issued or voided. Choose another number."
         case BillingError.incompleteInvoice: "Edit the draft and add seller details and payment terms."
         case BillingError.missingReason: "Enter a reason for the correction."
-        case BillingError.paymentAttached: "Reverse this invoice’s payments in Payments before voiding it."
-        case BillingError.settledPayment: "Reverse the linked deposit in Payouts before correcting this payment."
+        case BillingError.paymentAttached: "Reverse this invoice’s payments in Activity History before voiding it."
+        case BillingError.settledPayment: "Reverse the linked deposit in Activity History before correcting this payment."
         case BillingError.unchanged: "Change at least one value or choose Reverse entry."
         case BillingError.invalidCorrection: "The record or its history no longer matches. Reopen the ledger and review Activity History."
         case BillingError.reversedReference: "This reference was reversed. Review Activity History and use a new reference."
@@ -773,7 +873,7 @@ private struct SavedInvoiceRow: View {
                 if !invoice.isDraft, invoice.number != nil {
                     Button("Export PDF Preview…", action: exportPreview).buttonStyle(.studioSecondary)
                 }
-                Button("Duplicate…", action: duplicate).buttonStyle(.studioSecondary)
+                Button("Duplicate…", action: duplicate).buttonStyle(.studioSecondary).keyboardShortcut("d")
             }
             if invoice.isDraft {
                 HStack {
@@ -803,7 +903,7 @@ private struct SavedInvoiceRow: View {
                 Button("Void or Replace Invoice…", action: correct).buttonStyle(.studioDestructive)
                     .disabled(!receipts.isEmpty || !invoice.gstNotes.isEmpty)
                 if !receipts.isEmpty {
-                    Text("Reverse attached payments in Payments before voiding this invoice.").foregroundStyle(.secondary)
+                    Text("Reverse attached payments in Activity History before voiding this invoice.").foregroundStyle(.secondary)
                 }
             }
         }

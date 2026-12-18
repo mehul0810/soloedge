@@ -9,6 +9,7 @@ struct LiveInvoicePreview: View {
     let company: ClientCompany
     let project: ClientProject
     let zone: TimeZone
+    var savedSnapshot: LedgerSnapshot? = nil
 
     @State private var document: PDFDocument?
     @State private var failed = false
@@ -18,7 +19,7 @@ struct LiveInvoicePreview: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Draft preview").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    Text(invoice.isDraft ? "Draft preview" : "Invoice preview").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                     Text((invoice.details?.template ?? .classic).rawValue.capitalized + " template")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -40,7 +41,7 @@ struct LiveInvoicePreview: View {
                     .allowsHitTesting(!updating)
             } else if failed {
                 ContentUnavailableView("Preview unavailable", systemImage: "doc.text",
-                    description: Text("You can still save the draft and try exporting a preview later."))
+                    description: Text("Close the preview and try exporting the PDF."))
             } else {
                 Spacer()
             }
@@ -51,8 +52,8 @@ struct LiveInvoicePreview: View {
             failed = false
             do {
                 try await Task.sleep(for: .milliseconds(240))
-                let data = try await Task.detached(priority: .userInitiated) { [invoice, company, project, zone] in
-                    let records = try LedgerSnapshot(invoices: [invoice], companies: [company], projects: [project])
+                let data = try await Task.detached(priority: .userInitiated) { [invoice, company, project, zone, savedSnapshot] in
+                    let records = try savedSnapshot ?? LedgerSnapshot(invoices: [invoice], companies: [company], projects: [project])
                     return try InvoicePDF.render(invoiceID: invoice.id, in: records, timeZone: zone)
                 }.value
                 try Task.checkCancellation()
@@ -77,7 +78,7 @@ private struct DraftPDFView: NSViewRepresentable {
         view.autoScales = true
         view.pageBreakMargins = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         view.backgroundColor = .windowBackgroundColor
-        view.setAccessibilityLabel("Invoice draft preview")
+        view.setAccessibilityLabel("Invoice preview")
         return view
     }
 
